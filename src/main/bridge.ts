@@ -4,16 +4,53 @@
 
 import type { BrowserWindow, IpcMainEvent} from 'electron';
 import { ipcMain, shell } from 'electron';
+import type { MessageConnection } from 'vscode-jsonrpc/node';
 import { EcaServerStatus } from './server';
 import type { ChatState} from './chat-state';
-import { PENDING_CHAT_ID } from './chat-state';
+import { PENDING_CHAT_ID, isBusyStatus } from './chat-state';
+import type { ChatCache } from './chat-cache';
+import type { ChatMetaStore } from './chat-meta-store';
 import { getLogStore } from './log-store';
 import type { RouteContext } from './router';
-import { dispatch } from './router';
+import { dispatch, dispatchLocal } from './router';
 import type { IpcMessage, ToolServerUpdatedParams, ChatEntry, ChatContentReceivedParams, AskQuestionResult } from './protocol';
 import * as rpc from './rpc';
 import type { SessionManager, Session } from './session-manager';
 import { CONTENT_BATCH_MS, CONTENT_BATCH_MAX_EVENTS } from './constants';
+
+/** Optional stores the bridge keeps in sync (absent in unit tests). */
+export interface BridgeDeps {
+    /** Desktop-only chat metadata (pinned / archived / ops pending while asleep). */
+    chatMeta?: ChatMetaStore;
+    /** Last known chat list per workspace, so sleeping workspaces list chats. */
+    chatCache?: ChatCache;
+}
+
+// Webview messages that must not wake a sleeping workspace on their own:
+// the queries are incidental (typing `@` or `/`, panels mounting) and get
+// an empty answer right away; picker changes are queued and replayed when
+// the workspace wakes for a real reason (a prompt, opening a chat…).
+const EMPTY_ANSWER_WHILE_ASLEEP: Record<string, (requestId: unknown) => unknown> = {
+    'chat/queryContext': (requestId) => ({ contexts: [], requestId }),
+    'chat/queryCommands': (requestId) => ({ commands: [], requestId }),
+    'chat/queryFiles': (requestId) => ({ files: [], requestId }),
+    'jobs/list': (requestId) => ({ jobs: [], requestId }),
+};
+const QUEUE_WITHOUT_WAKING = new Set(['chat/selectedModelChanged', 'chat/selectedAgentChanged']);
+
+/** A provider as the sidebar footer shows it. */
+export interface ProviderSummaryItem {
+    id: string;
+    label: string;
+    /** ProviderAuth status: authenticated | expiring | expired | unauthenticated | local | not-running. */
+    status: string;
+}
+
+export interface ProviderSummary {
+    providers: ProviderSummaryItem[];
+    /** Default model (`provider/model`) of the active workspace, when known. */
+    defaultModel: string | null;
+}
 
 // Track MCP server, config and providers state per session. Cleaned up
 // in `dropSessionCaches` when a session is removed, so long-running
@@ -30,12 +67,20 @@ const mcpServers = new Map<string, Record<string, ToolServerUpdatedParams>>();
 const configCache = new Map<string, unknown>();
 const perChatConfigCache = new Map<string, Map<string, unknown>>();
 const providersCache = new Map<string, unknown>();
+// Last `jobs/updated` per session (background jobs the agent started).
+const jobsCache = new Map<string, { jobs?: Array<{ status?: unknown }> }>();
 
 export function dropSessionCaches(sessionId: string): void {
     mcpServers.delete(sessionId);
     configCache.delete(sessionId);
     perChatConfigCache.delete(sessionId);
     providersCache.delete(sessionId);
+    jobsCache.delete(sessionId);
+}
+
+/** Whether a session's server reported background jobs still running. */
+function hasRunningJobs(sessionId: string): boolean {
+    return jobsCache.get(sessionId)?.jobs?.some((j) => j?.status === 'running') ?? false;
 }
 
 /**
@@ -64,14 +109,122 @@ function isTrustedSender(event: IpcMainEvent, mainWindow: BrowserWindow): boolea
 export function createBridge(
     mainWindow: BrowserWindow,
     sessionManager: SessionManager,
+    deps: BridgeDeps = {},
 ) {
+    const { chatMeta, chatCache } = deps;
+
+    // Connections whose `chat/list` has been merged into the sidebar —
+    // keyed by connection so an auto-restarted server (new connection)
+    // reloads its list once it is Running again.
+    const loadedConnections = new WeakSet<MessageConnection>();
+    // Sessions whose chat list came from a live server at least once
+    // this run: only those may overwrite their on-disk cache.
+    const liveLoaded = new Set<string>();
+    // Cold chats selected while their workspace's server wasn't up yet;
+    // opened (`chat/open`) as soon as it is.
+    const pendingOpens = new Map<string, string>();
+    // Deletions inside their undo window: chatId → timer.
+    const pendingDeletes = new Map<string, NodeJS.Timeout>();
+
+    // ── Provider summary (sidebar footer) ──
+    //
+    // "GitHub Copilot +2 more · Default model …": the providers of the
+    // active workspace's server (from `providers/list`, kept current by
+    // `providers/updated`) and its default model. The last summary sticks
+    // while the active workspace sleeps — providers come from the global
+    // config, so they rarely differ between workspaces.
+    const providersBySession = new Map<string, Map<string, ProviderSummaryItem>>();
+    const providersLoaded = new WeakSet<MessageConnection>();
+    // Last server status per session, to tell a crash (Running → Failed)
+    // from a failed start (notifications.ts).
+    const lastServerStatus = new Map<string, EcaServerStatus>();
+    let lastProviderSummary: ProviderSummary | null = null;
+
+    function sendProviderSummary(force = false): void {
+        const active = getActiveSession();
+        const providers = active ? providersBySession.get(active.id) : undefined;
+        if (active && providers) {
+            const config = configCache.get(active.id) as { chat?: { selectModel?: unknown } } | undefined;
+            const selectModel = config?.chat?.selectModel;
+            const summary: ProviderSummary = {
+                providers: Array.from(providers.values()),
+                defaultModel: typeof selectModel === 'string' ? selectModel : null,
+            };
+            if (!force && JSON.stringify(summary) === JSON.stringify(lastProviderSummary)) return;
+            lastProviderSummary = summary;
+        }
+        if (lastProviderSummary && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('provider-summary', lastProviderSummary);
+        }
+    }
+
+    function toSummaryItem(p: unknown): ProviderSummaryItem | null {
+        const status = p as { id?: unknown; label?: unknown; auth?: { status?: unknown } } | null;
+        if (!status || typeof status.id !== 'string') return null;
+        return {
+            id: status.id,
+            label: typeof status.label === 'string' && status.label ? status.label : status.id,
+            status: typeof status.auth?.status === 'string' ? status.auth.status : 'unauthenticated',
+        };
+    }
+
+    async function refreshProviders(session: Session): Promise<void> {
+        const conn = session.ecaServer.connection;
+        if (!conn || providersLoaded.has(conn)) return;
+        providersLoaded.add(conn);
+        try {
+            const result = await conn.sendRequest(rpc.providersList, {}) as { providers?: unknown[] };
+            const map = new Map<string, ProviderSummaryItem>();
+            for (const p of result?.providers ?? []) {
+                const item = toSummaryItem(p);
+                if (item) map.set(item.id, item);
+            }
+            providersBySession.set(session.id, map);
+            sendProviderSummary();
+        } catch (err) {
+            console.warn('[Bridge] providers/list failed (sidebar footer not updated):', err);
+        }
+    }
+
     // Evict session-scoped caches when a session is torn down. Without
     // this, long-running users bleed one { mcpServers, configCache,
     // providersCache } entry per closed workspace forever. See audit
     // finding "bridge module-level Maps never evicted".
     sessionManager.on('session-removed', (sessionId: string) => {
         dropSessionCaches(sessionId);
+        liveLoaded.delete(sessionId);
+        pendingOpens.delete(sessionId);
+        providersBySession.delete(sessionId);
+        lastServerStatus.delete(sessionId);
     });
+
+    /**
+     * Ask the workspace controller to start a workspace's server: a
+     * sleeping one, one being put to sleep right now (it starts again
+     * once stopped), or a failed one with no automatic restart pending.
+     */
+    function requestWake(session: Session): void {
+        const server = session.ecaServer;
+        if (server.status === EcaServerStatus.Stopped
+            || server.isStopping
+            || (server.status === EcaServerStatus.Failed && !server.hasPendingRestart)) {
+            sessionManager.emit('wake-requested', session.id);
+        }
+    }
+
+    /** A server that can take chat requests now (not starting, not shutting down). */
+    function isServing(session: Session): boolean {
+        const server = session.ecaServer;
+        return !!server.connection
+            && (server.status === EcaServerStatus.Running || server.status === EcaServerStatus.Initializing)
+            && !server.isStopping;
+    }
+
+    /** Note user activity in a workspace (auto-sleep, "recent" order, persistence). */
+    function noteActivity(session: Session): void {
+        session.lastActive = Date.now();
+        sessionManager.emit('activity', session.id);
+    }
 
     // ── Pending askQuestion requests ──
 
@@ -155,26 +308,85 @@ export function createBridge(
         rawSendToRenderer(type, data);
     }
 
+    /** Overlay desktop-only metadata (pins, archive, pending rename) on an entry. */
+    function withMeta(entry: ChatEntry): ChatEntry {
+        if (!chatMeta) return entry;
+        const meta = chatMeta.get(entry.id);
+        return {
+            ...entry,
+            ...(meta.pendingTitle ? { title: meta.pendingTitle } : {}),
+            ...(meta.pinned ? { pinned: true } : {}),
+            ...(meta.archived ? { archived: true } : {}),
+        };
+    }
+
     function sendChatListUpdate(): void {
         if (!mainWindow.isDestroyed()) {
             const allEntries: ChatEntry[] = [];
             for (const session of sessionManager.getAllSessions()) {
                 const update = session.chatState.getChatListUpdate();
-                allEntries.push(...update.entries);
+                allEntries.push(...update.entries.map(withMeta));
+                if (liveLoaded.has(session.id)) scheduleCacheUpdate(session);
             }
             const activeChatState = getActiveChatState();
             mainWindow.webContents.send('chat-list-update', {
                 entries: allEntries,
                 selectedId: activeChatState?.selectedChatId ?? null,
                 activeWorkspaceFolderName: getActiveSession()?.workspaceFolder.name ?? null,
+                activeWorkspaceId: sessionManager.activeSessionId ?? null,
             });
         }
     }
 
-    function sendSessionListUpdate(): void {
-        if (!mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('session-list-update', sessionManager.getSessionInfoList());
+    // ── Chat cache upkeep (debounced) ──
+
+    const cacheDirty = new Set<string>();
+    let cacheTimer: NodeJS.Timeout | null = null;
+
+    function scheduleCacheUpdate(session: Session): void {
+        if (!chatCache) return;
+        cacheDirty.add(session.id);
+        if (cacheTimer) return;
+        cacheTimer = setTimeout(flushChatCache, 500);
+        cacheTimer.unref?.();
+    }
+
+    /** Hand the pending chat-list changes to the cache now (also before quitting). */
+    function flushChatCache(): void {
+        if (cacheTimer) {
+            clearTimeout(cacheTimer);
+            cacheTimer = null;
         }
+        if (!chatCache) return;
+        for (const id of cacheDirty) {
+            const s = sessionManager.getSession(id);
+            if (s) chatCache.set(s.workspaceFolder.uri, s.chatState.getCacheableChats());
+        }
+        cacheDirty.clear();
+    }
+
+    // Startup progress ticks (download phases, init tasks) can arrive in
+    // bursts; coalesce them into at most a few sidebar updates per second.
+    let workspaceListTimer: NodeJS.Timeout | null = null;
+
+    function sendWorkspaceListUpdate(): void {
+        if (workspaceListTimer) {
+            clearTimeout(workspaceListTimer);
+            workspaceListTimer = null;
+        }
+        if (!mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('workspace-list-update', sessionManager.getWorkspaceInfoList());
+        }
+    }
+
+    function scheduleWorkspaceListUpdate(): void {
+        if (workspaceListTimer) return;
+        workspaceListTimer = setTimeout(sendWorkspaceListUpdate, 150);
+    }
+
+    /** The workspaces (or their selection / status) changed: refresh the sidebar. */
+    function sendSessionListUpdate(): void {
+        sendWorkspaceListUpdate();
     }
 
     // ── Rehydration on reload ──
@@ -212,7 +424,91 @@ export function createBridge(
 
         sendChatListUpdate();
         sendSessionListUpdate();
+        sendProviderSummary(true);
     });
+
+    // ── Server lifecycle → Renderer ──
+
+    /**
+     * The workspace's server stopped (put to sleep, restarted) or crashed
+     * mid-turn: the webview keeps the transcripts (it no longer resets on a
+     * stopped server), so end what can't finish anymore — pending
+     * approvals become rejected, turns in progress finish. Also cached, so
+     * a reload replays the same settled state.
+     */
+    function settleInterruptedChats(session: Session): void {
+        const { busyChatIds, pendingToolCalls } = session.chatState.resetRuntimeState();
+        const emit = (params: ChatContentReceivedParams): void => {
+            session.chatState.pushContentEvent(params.chatId, params);
+            sendToRenderer('chat/contentReceived', params);
+        };
+        for (const { chatId, toolCallId, parentChatId } of pendingToolCalls) {
+            const call = session.chatState.findToolCallContent(chatId, toolCallId) ?? {};
+            emit({
+                chatId,
+                // A subagent's call: routed into its parent's transcript.
+                ...(parentChatId ? { parentChatId } : {}),
+                role: 'assistant',
+                content: { ...call, type: 'toolCallRejected', id: toolCallId },
+            });
+        }
+        for (const chatId of busyChatIds) {
+            emit({ chatId, role: 'system', content: { type: 'progress', state: 'finished' } });
+        }
+    }
+
+    function handleStatusChange(session: Session, status: EcaServerStatus): void {
+        const previous = lastServerStatus.get(session.id);
+        lastServerStatus.set(session.id, status);
+        if (status === EcaServerStatus.Failed && previous === EcaServerStatus.Running) {
+            sessionManager.emit('server-crashed', { sessionId: session.id, error: session.ecaServer.lastError });
+        }
+        const isActive = session.id === sessionManager.activeSessionId;
+        // Only send status if this is the active session
+        if (isActive) {
+            sendToRenderer('server/statusChanged', status);
+        }
+        if (status === EcaServerStatus.Stopped || status === EcaServerStatus.Failed) {
+            // No server: nothing in this workspace can still be running
+            // or waiting for an approval, and its background jobs died
+            // with it.
+            settleInterruptedChats(session);
+            // Chats may be deleted or renamed from other ECA clients while
+            // it's down: its next chat list is authoritative.
+            session.chatState.markEntriesStale();
+            if (jobsCache.delete(session.id) && isActive) {
+                sendToRenderer('jobs/updated', { jobs: [] });
+            }
+            sendChatListUpdate();
+        }
+        sendSessionListUpdate();
+        if (status === EcaServerStatus.Running) {
+            // Replay messages that arrived while the server was starting
+            // (e.g. a providers/list from an early-opened Settings tab).
+            void flushNotReadyQueue(session.id);
+            // After an auto-restart the new server's chat list hasn't been
+            // merged yet (no-op when wake already loaded it).
+            void loadSessionChats(session);
+            void refreshProviders(session);
+        }
+    }
+
+    /**
+     * Wire a session's server callbacks to the UI. Call once, before the
+     * server first starts, so even the very first `Starting` status and
+     * the download/initialization progress reach the sidebar.
+     */
+    function attachSession(session: Session): void {
+        session.ecaServer.onStatusChanged = (status) => handleStatusChange(session, status);
+        session.ecaServer.onProgress = () => scheduleWorkspaceListUpdate();
+        // Register JSON-RPC notification handlers the moment the connection
+        // is live — BEFORE `initialize` is sent. The ECA server emits
+        // `$/progress` (plus a burst of `config/updated`,
+        // `tool/serverUpdated`, `providers/updated`, …) from inside its
+        // `initialized` handler; vscode-jsonrpc drops notifications with no
+        // handler at the time of arrival. See EcaServer.onConnectionReady.
+        session.ecaServer.onConnectionReady = () => registerServerNotifications(session);
+    }
 
     // ── Server → Renderer (JSON-RPC notifications) ──
 
@@ -223,18 +519,7 @@ export function createBridge(
         const sessionMcpServers: Record<string, ToolServerUpdatedParams> = {};
         mcpServers.set(session.id, sessionMcpServers);
 
-        session.ecaServer.onStatusChanged = (status: EcaServerStatus) => {
-            // Only send status if this is the active session
-            if (session.id === sessionManager.activeSessionId) {
-                sendToRenderer('server/statusChanged', status);
-            }
-            sendSessionListUpdate();
-            // Replay messages that arrived while the server was starting
-            // (e.g. a providers/list from an early-opened Settings tab).
-            if (status === EcaServerStatus.Running) {
-                void flushNotReadyQueue(session.id);
-            }
-        };
+        session.ecaServer.onStatusChanged = (status: EcaServerStatus) => handleStatusChange(session, status);
 
         conn.onNotification(rpc.chatContentReceived, (params) => {
             // A content event that carries parentChatId can only belong to a
@@ -242,7 +527,7 @@ export function createBridge(
             // if the chat/opened that would normally flag it is late (e.g.
             // during a chat/open replay).
             if (params.parentChatId) {
-                session.chatState.markAsSubagent(params.chatId);
+                session.chatState.markAsSubagent(params.chatId, params.parentChatId);
             }
 
             session.chatState.pushContentEvent(params.chatId, params);
@@ -264,11 +549,29 @@ export function createBridge(
             //   - `toolCallRun` + manualApproval=true  → blocked on the user
             //   - `toolCallRunning` / `toolCallRejected` / `toolCalled` → unblock
             // Non-manual-approval runs never enter the pending set, so their
-            // terminal events are harmless no-ops.
+            // terminal events are harmless no-ops. Subagents ask on behalf
+            // of the top-level chat that started them: their calls count
+            // for that chat (badge, notification, auto-sleep).
             if (content?.id) {
                 if (content.type === 'toolCallRun' && content.manualApproval) {
+                    const chatId = session.chatState.ownerOf(params.chatId);
+                    const wasWaiting = session.chatState.hasPendingApproval(chatId);
                     session.chatState.markToolCallWaitingApproval(params.chatId, content.id);
                     sendChatListUpdate();
+                    if (!wasWaiting && session.chatState.hasPendingApproval(chatId)
+                        && session.chatState.hasEntry(chatId)) {
+                        const call = content as { summary?: unknown; name?: unknown };
+                        const detail = typeof call.summary === 'string' && call.summary
+                            ? call.summary
+                            : typeof call.name === 'string' ? call.name : undefined;
+                        sessionManager.emit('approval-needed', {
+                            sessionId: session.id,
+                            chatId,
+                            viewing: session.id === sessionManager.activeSessionId
+                                && session.chatState.selectedChatId === chatId,
+                            ...(detail ? { detail } : {}),
+                        });
+                    }
                 } else if (
                     content.type === 'toolCallRunning' ||
                     content.type === 'toolCallRejected' ||
@@ -290,35 +593,7 @@ export function createBridge(
         });
 
         conn.onNotification(rpc.chatDeleted, (params) => {
-            sendToRenderer('chat/deleted', params.chatId);
-
-            // If we're deleting the chat the user is currently viewing, fall
-            // forward to a sibling so they don't end up staring at an empty
-            // chat panel. We capture sidebar order *before* removal so we can
-            // pick the entry that takes the deleted slot's index — i.e. the
-            // chat immediately below — and gracefully fall back to the one
-            // above (idx-1) if the deleted chat was the bottom of the list.
-            const wasSelected = session.chatState.selectedChatId === params.chatId;
-            const before = wasSelected
-                ? session.chatState.getChatListUpdate().entries
-                    .filter(e => e.id !== PENDING_CHAT_ID)
-                    .map(e => e.id)
-                : [];
-            const idx = wasSelected ? before.indexOf(params.chatId) : -1;
-
-            session.chatState.removeEntry(params.chatId);
-
-            if (wasSelected) {
-                const after = session.chatState.getChatListUpdate().entries
-                    .filter(e => e.id !== PENDING_CHAT_ID)
-                    .map(e => e.id);
-                const next = after[idx] ?? after[idx - 1] ?? null;
-                if (next) {
-                    selectChatInSession(session, next);
-                    return;
-                }
-            }
-            sendChatListUpdate();
+            forgetChat(session, params.chatId);
         });
 
         conn.onNotification(rpc.chatOpened, (params) => {
@@ -326,7 +601,7 @@ export function createBridge(
             if (params.chatId) {
                 // Track subagent chats so they never appear in the sidebar
                 if (params.parentChatId) {
-                    session.chatState.markAsSubagent(params.chatId);
+                    session.chatState.markAsSubagent(params.chatId, params.parentChatId);
                 }
 
                 session.chatState.cachePayload(params.chatId, params);
@@ -336,12 +611,20 @@ export function createBridge(
                     session.chatState.addOrUpdateEntry(params.chatId, {
                         title: params.title ?? 'New Chat',
                         status: params.status ?? 'idle',
-                        // A chat being opened now is "fresh" — refresh the
-                        // sidebar date so it sorts/displays correctly.
-                        updatedAt: Date.now(),
+                        // Viewing a chat isn't activity: keep the date the
+                        // server reported (a brand-new entry defaults to
+                        // now). Prompts bump it via chat/statusChanged.
                     });
-                    session.chatState.selectedChatId = params.chatId;
-                    sessionManager.activeSessionId = session.id;
+                    // The user may have moved to another workspace since
+                    // (e.g. a queued prompt replayed once this one woke):
+                    // never pull them back — the chat just becomes this
+                    // workspace's selection if it had none (new chat).
+                    const isActive = session.id === sessionManager.activeSessionId;
+                    const selected = session.chatState.selectedChatId;
+                    if (isActive || !selected || selected === PENDING_CHAT_ID) {
+                        session.chatState.selectedChatId = params.chatId;
+                    }
+                    if (isActive) session.chatState.clearUnread(params.chatId);
                     sendChatListUpdate();
                 }
             }
@@ -349,7 +632,21 @@ export function createBridge(
 
         conn.onNotification(rpc.chatStatusChanged, (params) => {
             sendToRenderer('chat/statusChanged', params);
+            const previous = session.chatState.getEntry(params.chatId)?.status;
             session.chatState.updateStatus(params.chatId, params.status);
+            if (params.status === 'running' && !isBusyStatus(previous)
+                && session.chatState.hasEntry(params.chatId)) {
+                // A prompt started: that's when a chat was last "touched".
+                session.chatState.addOrUpdateEntry(params.chatId, { updatedAt: Date.now() });
+            }
+            if (params.status === 'idle' && isBusyStatus(previous)) {
+                // Finished while the user was looking elsewhere → unread.
+                const viewing = session.id === sessionManager.activeSessionId
+                    && session.chatState.selectedChatId === params.chatId;
+                if (!viewing) session.chatState.markUnread(params.chatId);
+                sessionManager.emit('chat-finished', { sessionId: session.id, chatId: params.chatId, viewing });
+            }
+            if (isBusyStatus(params.status)) noteActivity(session);
             sendChatListUpdate();
         });
 
@@ -425,6 +722,7 @@ export function createBridge(
             }
             if (session.id === sessionManager.activeSessionId) {
                 sendToRenderer('config/updated', params);
+                if (!p.chatId) sendProviderSummary(); // the default model may have changed
             }
         });
 
@@ -433,10 +731,20 @@ export function createBridge(
             if (session.id === sessionManager.activeSessionId) {
                 sendToRenderer('providers/updated', params);
             }
+            const item = toSummaryItem(params);
+            const known = providersBySession.get(session.id);
+            if (item && known) {
+                known.set(item.id, item);
+                if (session.id === sessionManager.activeSessionId) sendProviderSummary();
+            }
         });
 
         conn.onNotification(rpc.jobsUpdated, (params) => {
-            sendToRenderer('jobs/updated', params);
+            jobsCache.set(session.id, params as { jobs?: Array<{ status?: unknown }> });
+            // The webview shows the active workspace's jobs only.
+            if (session.id === sessionManager.activeSessionId) {
+                sendToRenderer('jobs/updated', params);
+            }
         });
 
         // $/progress — server-emitted init-progress notifications. Forwarded
@@ -491,8 +799,14 @@ export function createBridge(
         notReadyQueue.delete(sessionId);
     });
 
-    function queueNotReadyMessage(sessionId: string, message: IpcMessage): void {
-        const queue = notReadyQueue.get(sessionId) ?? [];
+    function queueNotReadyMessage(sessionId: string, message: IpcMessage, opts: { dedupe?: boolean } = {}): void {
+        let queue = notReadyQueue.get(sessionId) ?? [];
+        if (opts.dedupe) {
+            // Only the latest picker change per chat matters.
+            const chatId = (message.data as { chatId?: unknown } | undefined)?.chatId;
+            queue = queue.filter((m) => !(m.type === message.type
+                && (m.data as { chatId?: unknown } | undefined)?.chatId === chatId));
+        }
         if (queue.length >= MAX_QUEUED_MESSAGES) {
             console.warn('[Bridge] Server not ready and queue full, dropping message:', message.type);
             return;
@@ -506,13 +820,29 @@ export function createBridge(
         const queued = notReadyQueue.get(sessionId);
         if (!queued || queued.length === 0) return;
         notReadyQueue.delete(sessionId);
+        const session = sessionManager.getSession(sessionId);
+        if (!session) return;
         console.log(`[Bridge] Server ready, replaying ${queued.length} queued message(s)`);
         for (const message of queued) {
-            // Sequential to preserve order. If the server flapped back
-            // to not-Running mid-flush, messages re-queue for the next
-            // Running transition (no loop: flush only runs on transition).
-            await processWebviewMessage(message);
+            // Sequential to preserve order, and to the workspace they were
+            // queued for — a new chat's id is unknown to every session, so
+            // routing again would send it to whichever one is active now.
+            // If the server flapped back to not-Running mid-flush, messages
+            // re-queue for the next Running transition (no loop: flush only
+            // runs on transition).
+            await processWebviewMessage(message, session);
         }
+    }
+
+    /**
+     * The workspace is being put to sleep: forget what was waiting for its
+     * server, except picker changes (the user's choices, applied when it
+     * wakes). Messages arriving while it stops are queued again.
+     */
+    function dropQueuedMessages(sessionId: string): void {
+        const kept = (notReadyQueue.get(sessionId) ?? []).filter((m) => QUEUE_WITHOUT_WAKING.has(m.type));
+        if (kept.length > 0) notReadyQueue.set(sessionId, kept);
+        else notReadyQueue.delete(sessionId);
     }
 
     ipcMain.on('webview-message', async (event, message: IpcMessage) => {
@@ -534,7 +864,12 @@ export function createBridge(
         await processWebviewMessage(message);
     });
 
-    async function processWebviewMessage(message: IpcMessage): Promise<void> {
+    /**
+     * Handle a webview message. `target` pins the session (replay of a
+     * queued message); otherwise it's routed by chat, else to the active
+     * session.
+     */
+    async function processWebviewMessage(message: IpcMessage, target?: Session): Promise<void> {
         // ── Logs (handled locally, no server connection required) ──
         //
         // These live before the session/conn check so the Logs tab stays
@@ -559,6 +894,8 @@ export function createBridge(
             }
             return;
         }
+        // The global config file needs no server either.
+        if (dispatchLocal(sendToRenderer, message)) return;
 
         // Route chat-scoped messages to the session that OWNS the chat,
         // falling back to the active session (covers brand-new chats whose
@@ -568,7 +905,7 @@ export function createBridge(
         // session must reach THAT session's server — the active one would
         // silently no-op it since it doesn't know the chatId (issue #11).
         const msgChatId = (message.data as { chatId?: unknown } | undefined)?.chatId;
-        const session = (typeof msgChatId === 'string'
+        const session = target ?? (typeof msgChatId === 'string'
             ? sessionManager.getSessionForChat(msgChatId)
             : undefined) ?? getActiveSession();
 
@@ -577,19 +914,33 @@ export function createBridge(
             return;
         }
 
-        const conn = session.ecaServer.connection ?? null;
-
-        // Not ready yet (still spawning / initializing, or the connection
-        // isn't even up) — queue for replay on the Running transition.
-        // `webview/ready` is exempt: rehydration works during startup.
-        if (message.type !== 'webview/ready'
-            && (!conn || session.ecaServer.status !== EcaServerStatus.Running)) {
-            queueNotReadyMessage(session.id, message);
+        // Rehydration only needs local state: serve it whatever the
+        // server is doing (asleep, spawning, initializing).
+        if (message.type === 'webview/ready') {
+            try {
+                handleWebviewReady(session);
+            } catch (err) {
+                console.error('[Bridge] Error handling webview/ready:', err);
+            }
             return;
         }
 
-        if (!conn) {
-            console.error('[Bridge] No active server connection, dropping message:', message.type);
+        // The webview's default trust for new chats: nothing to do here —
+        // each prompt carries its trust and chats persist theirs through
+        // `chat/update`. Must not wake a sleeping workspace.
+        if (message.type === 'server/setTrust') return;
+
+        const conn = session.ecaServer.connection ?? null;
+
+        if (message.type === 'chat/userPrompt') noteActivity(session);
+
+        // Not ready (sleeping, still spawning / initializing, shutting
+        // down, or the connection isn't even up) — queue for replay on the
+        // Running transition, waking a sleeping workspace.
+        if (!conn || session.ecaServer.status !== EcaServerStatus.Running || session.ecaServer.isStopping) {
+            if (handleWhileNotRunning(session, message)) return;
+            queueNotReadyMessage(session.id, message);
+            requestWake(session);
             return;
         }
 
@@ -602,39 +953,6 @@ export function createBridge(
         };
 
         try {
-            if (message.type === 'webview/ready') {
-                // Full rehydration on every webview load — covers fresh
-                // mount AND Ctrl+R / window.location.reload(). Fires
-                // from a React useEffect, so the renderer's
-                // `window.addEventListener('message', …)` handlers are
-                // guaranteed attached by the time this lands. That's the
-                // silent race the `did-finish-load` path is subject to,
-                // which is why selectors came back empty after Ctrl+R.
-                //
-                // Drop (don't flush) any buffered content events first —
-                // they are already in the rehydration cache replayed
-                // below, and flushing them here would double-apply them.
-                discardPendingContentEvents();
-                sendSessionContext(session);
-                session.chatState.rehydrate(sendToRenderer, [session.workspaceFolder]);
-                // After the chats are open in the webview, replay any
-                // per-chat `config/updated` overrides so each chat's
-                // selectedModel / selectTrust survives the reload. The
-                // applyConfigToChat reducer is a no-op for chats that
-                // aren't in the slice yet, so order vs. rehydrate is
-                // safe either way — we replay after to minimise wasted
-                // work on chats the user never opened.
-                const perChatConfigs = perChatConfigCache.get(session.id);
-                if (perChatConfigs) {
-                    for (const config of perChatConfigs.values()) {
-                        sendToRenderer('config/updated', config);
-                    }
-                }
-                sendChatListUpdate();
-                sendSessionListUpdate();
-                return;
-            }
-
             // Handle chat/answerQuestion locally — resolve the pending promise
             if (message.type === 'chat/answerQuestion') {
                 const { requestId, answer, cancelled } = message.data as {
@@ -662,6 +980,87 @@ export function createBridge(
         }
     }
 
+    /**
+     * Full rehydration on every webview load — covers fresh mount AND
+     * Ctrl+R / window.location.reload(). `webview/ready` fires from a
+     * React useEffect, so the renderer's `window.addEventListener('message',
+     * …)` handlers are guaranteed attached by the time this lands. That's
+     * the silent race the `did-finish-load` path is subject to, which is
+     * why selectors came back empty after Ctrl+R.
+     */
+    function handleWebviewReady(session: Session): void {
+        // Drop (don't flush) any buffered content events first — they are
+        // already in the rehydration cache replayed below, and flushing
+        // them here would double-apply them.
+        discardPendingContentEvents();
+        sendSessionContext(session);
+        session.chatState.rehydrate(sendToRenderer, [session.workspaceFolder]);
+        // A chat selected before the webview mounted (e.g. the last chat
+        // restored at startup) may still be waiting for its `chat/open`;
+        // select it now so the webview shows it the moment its content
+        // arrives instead of a blank new chat.
+        const selected = session.chatState.selectedChatId;
+        if (selected && selected !== PENDING_CHAT_ID && !session.chatState.hasBeenOpened(selected)) {
+            sendToRenderer('chat/selectChat', selected);
+        }
+        // After the chats are open in the webview, replay any per-chat
+        // `config/updated` overrides so each chat's selectedModel /
+        // selectTrust survives the reload. The applyConfigToChat reducer is
+        // a no-op for chats that aren't in the slice yet, so order vs.
+        // rehydrate is safe either way — we replay after to minimise
+        // wasted work on chats the user never opened.
+        const perChatConfigs = perChatConfigCache.get(session.id);
+        if (perChatConfigs) {
+            for (const config of perChatConfigs.values()) {
+                sendToRenderer('config/updated', config);
+            }
+        }
+        sendChatListUpdate();
+        sendSessionListUpdate();
+        sendProviderSummary(true);
+    }
+
+    /**
+     * A webview message for a workspace whose server isn't running.
+     * Returns true when it was handled here (answered from local state or
+     * queued without waking anything); false to queue it and wake.
+     */
+    function handleWhileNotRunning(session: Session, message: IpcMessage): boolean {
+        const data = (message.data ?? {}) as Record<string, unknown>;
+        // The sidebar already knows the workspace's chats (live or from the
+        // cache): answer the resume picker without starting a server.
+        if (message.type === 'chat/list') {
+            sendToRenderer('chat/list', { chats: localChatSummaries(session, data.limit), requestId: data.requestId });
+            return true;
+        }
+        const server = session.ecaServer;
+        if (server.status !== EcaServerStatus.Stopped && server.status !== EcaServerStatus.Failed
+            && !server.isStopping) {
+            return false; // starting: queue as usual, it will be Running soon
+        }
+        const emptyAnswer = EMPTY_ANSWER_WHILE_ASLEEP[message.type];
+        if (emptyAnswer) {
+            sendToRenderer(message.type, emptyAnswer(data.requestId));
+            return true;
+        }
+        if (QUEUE_WITHOUT_WAKING.has(message.type)) {
+            queueNotReadyMessage(session.id, message, { dedupe: true });
+            return true;
+        }
+        return false;
+    }
+
+    /** `chat/list`-shaped summaries from the sidebar state (newest first). */
+    function localChatSummaries(session: Session, limit: unknown) {
+        const chats = session.chatState.getCacheableChats().map((c) => ({
+            ...c,
+            title: (chatMeta?.get(c.id).pendingTitle) ?? c.title,
+            status: session.chatState.getEntry(c.id)?.status ?? 'idle',
+            messageCount: c.messageCount ?? 0,
+        }));
+        return typeof limit === 'number' && limit > 0 ? chats.slice(0, limit) : chats;
+    }
+
     // ── Helpers: send full session context to renderer ──
 
     function sendSessionContext(session: Session): void {
@@ -682,6 +1081,9 @@ export function createBridge(
         if (cachedProviders) {
             sendToRenderer('providers/updated', cachedProviders);
         }
+
+        // Always, so another workspace's jobs never linger in the webview.
+        sendToRenderer('jobs/updated', { jobs: jobsCache.get(session.id)?.jobs ?? [] });
     }
 
     /**
@@ -696,42 +1098,261 @@ export function createBridge(
      * end-to-end behavior without duplication.
      */
     function selectChatInSession(session: Session, chatId: string): void {
+        const switchedWorkspace = sessionManager.activeSessionId !== session.id;
         sessionManager.activeSessionId = session.id;
         session.chatState.selectedChatId = chatId;
+        session.chatState.clearUnread(chatId);
+        noteActivity(session);
         sendSessionContext(session);
+        if (switchedWorkspace) {
+            sendSessionListUpdate();
+            sendProviderSummary();
+        }
 
-        // Cold chat — loaded from chat/list but never opened in this client
-        // run. Ask the server to replay chat/cleared + chat/opened +
-        // chat/contentReceived so the existing notification handlers
-        // populate the webview.
+        // Cold chat — loaded from chat/list (or the cache) but never opened
+        // in this client run. Ask the server to replay chat/cleared +
+        // chat/opened + chat/contentReceived so the existing notification
+        // handlers populate the webview — once the server is up, waking a
+        // sleeping workspace first.
         if (!session.chatState.hasBeenOpened(chatId)) {
-            const conn = session.ecaServer.connection;
-            if (conn) {
-                conn.sendRequest(rpc.chatOpen, { chatId })
-                    .then((result) => {
-                        if (!result?.found) {
-                            console.warn('[Bridge] chat/open reported chat not found:', chatId);
-                        }
-                    })
-                    .catch((err) => {
-                        console.error('[Bridge] chat/open failed:', err);
-                    });
-            }
+            openChatWhenReady(session, chatId);
         }
 
         sendToRenderer('chat/selectChat', chatId);
         sendChatListUpdate();
     }
 
+    function openChatWhenReady(session: Session, chatId: string): void {
+        const conn = session.ecaServer.connection;
+        if (!conn || !isServing(session)) {
+            pendingOpens.set(session.id, chatId);
+            requestWake(session);
+            return;
+        }
+        pendingOpens.delete(session.id);
+        conn.sendRequest(rpc.chatOpen, { chatId })
+            .then((result) => {
+                if (!result?.found && conn === session.ecaServer.connection) {
+                    // Deleted from another ECA client meanwhile: drop it
+                    // here too instead of showing it as opening forever.
+                    console.warn('[Bridge] chat/open reported chat not found:', chatId);
+                    const title = session.chatState.getEntry(chatId)?.title;
+                    if (!session.chatState.hasEntry(chatId)) return;
+                    forgetChat(session, chatId);
+                    sessionManager.emit('chat-missing', { sessionId: session.id, chatId, ...(title ? { title } : {}) });
+                }
+            })
+            .catch((err) => {
+                console.error('[Bridge] chat/open failed:', err);
+            });
+    }
+
+    /**
+     * Open the chat selected while the server was down, if the user is
+     * still on it (that workspace, that chat).
+     */
+    function flushPendingOpen(session: Session): void {
+        const chatId = pendingOpens.get(session.id);
+        if (!chatId) return;
+        if (session.id !== sessionManager.activeSessionId
+            || session.chatState.selectedChatId !== chatId
+            || session.chatState.hasBeenOpened(chatId)) {
+            pendingOpens.delete(session.id);
+            return;
+        }
+        openChatWhenReady(session, chatId);
+    }
+
+    /**
+     * A chat is gone on the server (deleted here, from another client, or
+     * unknown to it): drop it from the sidebar, its metadata and the
+     * webview. When it was the workspace's selection, its neighbour takes
+     * over — shown if that workspace is the one on screen.
+     */
+    function forgetChat(session: Session, chatId: string): void {
+        sendToRenderer('chat/deleted', chatId);
+        chatMeta?.remove(chatId);
+        const undoTimer = pendingDeletes.get(chatId);
+        if (undoTimer) {
+            clearTimeout(undoTimer);
+            pendingDeletes.delete(chatId);
+        }
+        if (pendingOpens.get(session.id) === chatId) pendingOpens.delete(session.id);
+
+        // Capture the sidebar order *before* removal so the entry taking
+        // the deleted slot (the chat below, else the one above) follows.
+        const wasSelected = session.chatState.selectedChatId === chatId;
+        const before = wasSelected ? visibleChatIds(session) : [];
+        const idx = wasSelected ? before.indexOf(chatId) : -1;
+
+        session.chatState.removeEntry(chatId);
+
+        if (wasSelected) {
+            const after = visibleChatIds(session);
+            const next = after[idx] ?? after[idx - 1] ?? null;
+            if (session.id === sessionManager.activeSessionId) {
+                // On screen: its neighbour, else a new chat in the same
+                // workspace (not whatever chat the webview has left).
+                if (next) selectChatInSession(session, next);
+                else newChatIn(session);
+                return;
+            }
+            // A background workspace: remember it for when the user comes back.
+            if (next) session.chatState.selectedChatId = next;
+        }
+        sendChatListUpdate();
+    }
+
+    /** Switch to a fresh chat in `session` (waking it if needed). */
+    function newChatIn(session: Session | undefined): void {
+        // Clean up any pending "New Chat" placeholders from all sessions
+        for (const s of sessionManager.getAllSessions()) {
+            s.chatState.removePendingChat();
+        }
+        if (session) {
+            sessionManager.activeSessionId = session.id;
+            session.chatState.addPendingNewChat();
+            noteActivity(session);
+            sendSessionContext(session);
+            requestWake(session);
+        }
+        sendToRenderer('chat/createNewChat', {});
+        sendChatListUpdate();
+        sendSessionListUpdate();
+        sendProviderSummary();
+    }
+
+    /** Visible chat ids of a session in sidebar order (no placeholder, no archived). */
+    function visibleChatIds(session: Session): string[] {
+        return session.chatState.getChatListUpdate().entries
+            .filter((e) => e.id !== PENDING_CHAT_ID && !(chatMeta?.get(e.id).archived))
+            .map((e) => e.id);
+    }
+
+    /**
+     * The selected chat is going away (deleted / delete pending): show its
+     * neighbour — the one taking its slot, else the one above — or a new
+     * chat when nothing is left.
+     */
+    function selectNeighbourOf(session: Session, chatId: string, before: string[]): void {
+        const idx = before.indexOf(chatId);
+        const after = visibleChatIds(session);
+        const next = idx >= 0 ? (after[idx] ?? after[idx - 1] ?? null) : (after[0] ?? null);
+        if (next) {
+            selectChatInSession(session, next);
+        } else {
+            newChatIn(session);
+        }
+    }
+
+    /** Hide chats whose deletion is waiting for their workspace's server. */
+    function hidePendingDeletes(session: Session): void {
+        if (!chatMeta) return;
+        for (const chatId of chatMeta.pendingChatIds()) {
+            if (chatMeta.get(chatId).pendingDelete && session.chatState.hasEntry(chatId)) {
+                session.chatState.hide(chatId);
+            }
+        }
+    }
+
+    async function performDelete(chatId: string): Promise<void> {
+        const session = sessionManager.getSessionForChat(chatId);
+        const conn = session?.ecaServer.connection;
+        if (session && conn && isServing(session)) {
+            try {
+                // The server confirms with chat/deleted (handled above).
+                await conn.sendRequest(rpc.chatDelete, { chatId });
+                return;
+            } catch (err) {
+                console.error('[Bridge] Error deleting chat:', err);
+            }
+        }
+        // No server to tell right now: keep it hidden and delete it the
+        // next time its workspace wakes.
+        chatMeta?.update(chatId, { pendingDelete: true });
+        if (session) {
+            session.chatState.hide(chatId);
+            sendChatListUpdate();
+        }
+    }
+
+    async function renameChat(chatId: string, title: string): Promise<void> {
+        const session = sessionManager.getSessionForChat(chatId);
+        if (!session) return;
+        session.chatState.setTitle(chatId, title);
+        // Keep an open chat's title in sync right away; the server echoes
+        // the same metadata event once it has applied the rename.
+        if (session.chatState.hasBeenOpened(chatId)) {
+            const metadata = { chatId, role: 'system', content: { type: 'metadata', title } };
+            session.chatState.pushContentEvent(chatId, metadata);
+            sendToRenderer('chat/contentReceived', metadata);
+        }
+        sendChatListUpdate();
+
+        const conn = session.ecaServer.connection;
+        if (conn && isServing(session)) {
+            try {
+                await conn.sendRequest(rpc.chatUpdate, { chatId, title });
+                if (chatMeta?.get(chatId).pendingTitle) chatMeta.update(chatId, { pendingTitle: undefined });
+                return;
+            } catch (err) {
+                console.warn('[Bridge] chat/update failed; retrying when the workspace restarts:', err);
+            }
+        }
+        chatMeta?.update(chatId, { pendingTitle: title });
+        sendChatListUpdate();
+    }
+
+    /** Apply renames / deletes made while the workspace was asleep. */
+    async function flushPendingChatOps(session: Session, conn: MessageConnection): Promise<void> {
+        if (!chatMeta) return;
+        let changed = false;
+        for (const chatId of chatMeta.pendingChatIds()) {
+            if (!session.chatState.hasEntry(chatId)) continue;
+            const meta = chatMeta.get(chatId);
+            try {
+                if (meta.pendingDelete) {
+                    await conn.sendRequest(rpc.chatDelete, { chatId });
+                    // Don't rely on chat/deleted: an already-gone chat yields none.
+                    chatMeta.remove(chatId);
+                    session.chatState.removeEntry(chatId);
+                    sendToRenderer('chat/deleted', chatId);
+                    changed = true;
+                } else if (meta.pendingTitle) {
+                    await conn.sendRequest(rpc.chatUpdate, { chatId, title: meta.pendingTitle });
+                    session.chatState.setTitle(chatId, meta.pendingTitle);
+                    chatMeta.update(chatId, { pendingTitle: undefined });
+                    changed = true;
+                }
+            } catch (err) {
+                console.warn('[Bridge] Could not apply a pending change to chat', chatId, err);
+            }
+        }
+        if (changed) sendChatListUpdate();
+    }
+
     // ── Sidebar IPC ──
 
-    ipcMain.on('chat-select', (_event, chatId: string) => {
+    /** `ipcMain.on` that only listens to the main window (see isTrustedSender). */
+    function onTrusted<T>(channel: string, handler: (data: T) => void): void {
+        ipcMain.on(channel, (event: IpcMainEvent, data: T) => {
+            if (!isTrustedSender(event, mainWindow)) {
+                console.warn(`[Bridge] Rejected ${channel} from untrusted sender:`, event.sender.id);
+                return;
+            }
+            handler(data);
+        });
+    }
+
+    onTrusted<string>('chat-select', (chatId) => {
+        if (typeof chatId !== 'string') return;
         // Clicking the pending "New Chat" placeholder — keep showing the empty chat
         if (chatId === PENDING_CHAT_ID) {
             const session = sessionManager.getSessionForChat(chatId);
             if (session) {
                 sessionManager.activeSessionId = session.id;
                 sendSessionContext(session);
+                requestWake(session);
             }
             sendToRenderer('chat/createNewChat', {});
             sendChatListUpdate();
@@ -753,66 +1374,147 @@ export function createBridge(
         }
     });
 
-    ipcMain.on('chat-new', (_event, data?: { sessionId?: string }) => {
-        // Clean up any pending "New Chat" placeholders from all sessions
-        for (const s of sessionManager.getAllSessions()) {
-            s.chatState.removePendingChat();
-        }
-
-        const targetSessionId = data?.sessionId ?? sessionManager.activeSessionId;
-        if (targetSessionId) {
-            const session = sessionManager.getSession(targetSessionId);
-            if (session) {
-                sessionManager.activeSessionId = session.id;
-                session.chatState.addPendingNewChat();
-                sendSessionContext(session);
-            }
-        }
-        sendToRenderer('chat/createNewChat', {});
-        sendChatListUpdate();
-        sendSessionListUpdate();
+    onTrusted<{ sessionId?: string } | undefined>('chat-new', (data) => {
+        const targetSessionId = (typeof data?.sessionId === 'string' ? data.sessionId : null)
+            ?? sessionManager.activeSessionId;
+        newChatIn(targetSessionId ? sessionManager.getSession(targetSessionId) : undefined);
     });
 
-    ipcMain.on('chat-delete', async (_event, chatId: string) => {
-        const session = sessionManager.getSessionForChat(chatId);
-        if (session) {
-            const conn = session.ecaServer.connection;
-            if (conn) {
-                try {
-                    await conn.sendRequest(rpc.chatDelete, { chatId });
-                } catch (err) {
-                    console.error('[Bridge] Error deleting chat:', err);
-                }
-            }
+    // Delete a chat. `delayMs` opens an undo window: the chat disappears
+    // right away and the server is only told once it elapses, unless
+    // `chat-cancel-delete` arrives first. A bare chatId string (the older
+    // payload) deletes immediately.
+    onTrusted<string | { chatId?: string; delayMs?: number }>('chat-delete', (payload) => {
+        const { chatId, delayMs } = typeof payload === 'string' ? { chatId: payload, delayMs: 0 } : (payload ?? {});
+        if (typeof chatId !== 'string' || chatId === PENDING_CHAT_ID) return;
+        const delay = typeof delayMs === 'number' && delayMs > 0 ? Math.min(delayMs, 60_000) : 0;
+        // A newer request replaces one still inside its undo window.
+        const existing = pendingDeletes.get(chatId);
+        if (existing) {
+            clearTimeout(existing);
+            pendingDeletes.delete(chatId);
         }
+        if (delay === 0) {
+            void performDelete(chatId);
+            return;
+        }
+        pendingDeletes.set(chatId, setTimeout(() => {
+            pendingDeletes.delete(chatId);
+            void performDelete(chatId);
+        }, delay));
+        const session = sessionManager.getSessionForChat(chatId);
+        if (!session) return;
+        const wasViewing = session.id === sessionManager.activeSessionId
+            && session.chatState.selectedChatId === chatId;
+        const before = wasViewing ? visibleChatIds(session) : [];
+        session.chatState.hide(chatId);
+        if (wasViewing) {
+            selectNeighbourOf(session, chatId, before);
+        } else {
+            sendChatListUpdate();
+        }
+    });
+
+    onTrusted<{ chatId?: string } | undefined>('chat-cancel-delete', (data) => {
+        const chatId = data?.chatId;
+        if (typeof chatId !== 'string') return;
+        const timer = pendingDeletes.get(chatId);
+        if (timer) {
+            clearTimeout(timer);
+            pendingDeletes.delete(chatId);
+        }
+        if (chatMeta?.get(chatId).pendingDelete) chatMeta.update(chatId, { pendingDelete: false });
+        sessionManager.getSessionForChat(chatId)?.chatState.unhide(chatId);
+        sendChatListUpdate();
+    });
+
+    onTrusted<{ chatId?: string; title?: string } | undefined>('chat-rename', (data) => {
+        const chatId = data?.chatId;
+        const title = typeof data?.title === 'string' ? data.title.replace(/\s+/g, ' ').trim().slice(0, 200) : '';
+        if (typeof chatId !== 'string' || chatId === PENDING_CHAT_ID || !title) return;
+        void renameChat(chatId, title);
+    });
+
+    onTrusted<{ chatId?: string; pinned?: boolean } | undefined>('chat-set-pinned', (data) => {
+        if (typeof data?.chatId !== 'string' || data.chatId === PENDING_CHAT_ID || !chatMeta) return;
+        chatMeta.update(data.chatId, { pinned: data.pinned === true });
+        sendChatListUpdate();
+    });
+
+    onTrusted<{ chatId?: string; archived?: boolean } | undefined>('chat-set-archived', (data) => {
+        if (typeof data?.chatId !== 'string' || data.chatId === PENDING_CHAT_ID || !chatMeta) return;
+        chatMeta.update(data.chatId, { archived: data.archived === true });
+        sendChatListUpdate();
     });
 
     /**
-     * After a session's ECA server has initialized (i.e. `start()` resolved and
-     * status is Running), ask the server for the set of persisted chats in the
-     * workspace DB and populate the sidebar. Failures are logged and swallowed
-     * so an older server binary without `chat/list` support (or a transient
-     * RPC error) doesn't break session creation — the sidebar simply stays
-     * empty as it did before, and the user can still start a new chat.
+     * Once a session's ECA server has initialized (`start()` resolved, or
+     * it reached Running after an auto-restart), ask it for the persisted
+     * chats of the workspace and merge them into the sidebar — replacing
+     * entries seeded from the cache — then apply what was pending while it
+     * was down (renames, deletes, a chat waiting to be opened). Runs once
+     * per server connection. Failures are logged and swallowed so an older
+     * server without `chat/list` doesn't break startup.
      */
     async function loadSessionChats(session: Session): Promise<void> {
         const conn = session.ecaServer.connection;
-        if (!conn) return;
+        if (!conn || loadedConnections.has(conn)) return;
+        loadedConnections.add(conn);
 
         try {
             const { chats } = await conn.sendRequest(rpc.chatList, {});
-            if (!chats?.length) return;
-            session.chatState.addServerKnownEntries(chats);
+            if (conn !== session.ecaServer.connection) return; // restarted meanwhile
+            session.chatState.addServerKnownEntries(chats ?? []);
+            // Chats the cache (or the previous run of this server) listed
+            // but the server doesn't know anymore — deleted from another
+            // ECA client meanwhile: gone here too, the webview included.
+            // When it was the chat on screen, say so.
+            const selected = session.chatState.selectedChatId;
+            for (const staleId of session.chatState.staleCachedIds()) {
+                const title = session.chatState.getEntry(staleId)?.title;
+                forgetChat(session, staleId);
+                if (staleId === selected && session.id === sessionManager.activeSessionId) {
+                    sessionManager.emit('chat-missing', { sessionId: session.id, chatId: staleId, ...(title ? { title } : {}) });
+                }
+            }
+            session.chatState.dropStaleCachedEntries();
+            liveLoaded.add(session.id);
+            hidePendingDeletes(session);
             sendChatListUpdate();
+            void flushPendingChatOps(session, conn);
         } catch (err) {
             console.warn('[Bridge] chat/list failed (sidebar not auto-populated):', err);
         }
+        flushPendingOpen(session);
+    }
+
+    /**
+     * App is quitting: deletions still inside their undo window become
+     * pending deletes, applied the next time their workspace wakes.
+     */
+    function flushPendingDeletes(): void {
+        for (const [chatId, timer] of pendingDeletes) {
+            clearTimeout(timer);
+            chatMeta?.update(chatId, { pendingDelete: true });
+        }
+        pendingDeletes.clear();
     }
 
     return {
+        attachSession,
         registerServerNotifications,
         sendSessionListUpdate,
+        sendWorkspaceListUpdate,
         sendChatListUpdate,
         loadSessionChats,
+        selectChat: selectChatInSession,
+        newChatIn,
+        hidePendingDeletes,
+        flushPendingDeletes,
+        flushChatCache,
+        dropQueuedMessages,
+        hasRunningJobs,
     };
 }
+
+export type Bridge = ReturnType<typeof createBridge>;

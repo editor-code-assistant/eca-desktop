@@ -18,10 +18,9 @@
  *     main process via the `window.ecaDesktop` preload API.
  *
  * Typing note: we deliberately DO NOT `declare global { interface Window }`
- * here. Multiple renderer entry points (`sidebar.ts`, `welcome.ts`,
- * `preferences.ts`) each add their own `ecaDesktop` shape under a
- * separate esbuild bundle; at runtime those bundles never run together
- * (each HTML page loads exactly one), but `tsc` sees all of them in the
+ * here. Multiple renderer entry points (`shell.ts`, `input-dialog.ts`)
+ * each add their own `ecaDesktop` shape under a separate esbuild
+ * bundle; at runtime those shapes never conflict, but `tsc` sees all of them in the
  * same program and rejects the conflicting declarations. Following
  * `theme-bootstrap.ts`, we cast locally to the shape this bootstrap
  * needs and leave the global interface alone.

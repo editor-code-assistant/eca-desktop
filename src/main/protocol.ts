@@ -21,12 +21,72 @@ export interface ChatEntry {
      * sites may still omit it.
      */
     updatedAt?: number;
+    /** Id of the workspace (session) the chat belongs to. */
+    workspaceId?: string;
+    /** Finished while the user was looking at something else. */
+    unread?: boolean;
+    /** Desktop-only sidebar organisation (see chat-meta-store.ts). */
+    pinned?: boolean;
+    archived?: boolean;
+    /** From `chat/list`, when known. */
+    messageCount?: number;
+    model?: string;
 }
 
 export interface ChatListUpdate {
     entries: ChatEntry[];
     selectedId: string | null;
-    activeWorkspaceFolderName: string;
+    activeWorkspaceFolderName: string | null;
+    activeWorkspaceId?: string | null;
+}
+
+// ── Workspaces (sidebar) ──
+
+/**
+ * A sidebar workspace's state as the UI shows it:
+ * - `sleeping`: no ECA server running; chats listed from the cache, opening one wakes it;
+ * - `starting`: server downloading / spawning / initializing (see `progress`);
+ * - `running`: ready;
+ * - `failed`: the server couldn't start or crashed (see `error`).
+ */
+export type WorkspaceStatus = 'sleeping' | 'starting' | 'running' | 'failed';
+
+export interface WorkspaceProgress {
+    label: string;
+    /** 1-based step currently running, out of `total`. */
+    n: number;
+    total: number;
+    /** Startup stage: update-check | download | verify | install | spawn | init. */
+    phase?: string;
+    /** While the server binary downloads: bytes received / expected (total 0 = unknown). */
+    download?: { received: number; total: number };
+}
+
+export interface WorkspaceError {
+    title: string;
+    detail: string;
+}
+
+export interface WorkspaceInfo {
+    /** Runtime id (the session id), stable while the app runs. */
+    id: string;
+    uri: string;
+    name: string;
+    /** Human-friendly path (`~/dev/eca`). */
+    path: string;
+    status: WorkspaceStatus;
+    /** Raw `EcaServerStatus` behind `status`. */
+    serverStatus: string;
+    expanded: boolean;
+    lastActive?: number;
+    progress?: WorkspaceProgress | null;
+    error?: WorkspaceError | null;
+    serverVersion?: string;
+}
+
+export interface WorkspaceListUpdate {
+    workspaces: WorkspaceInfo[];
+    activeWorkspaceId: string | null;
 }
 
 // ── JSON-RPC Initialize ──
@@ -41,6 +101,8 @@ export interface InitializeParams {
         };
     };
     workspaceFolders: WorkspaceFolder[];
+    /** Extra ECA config, below the user's config files in priority. */
+    initializationOptions?: Record<string, unknown>;
 }
 
 export interface InitializeResult {
@@ -62,6 +124,12 @@ export interface ChatPromptParams {
 
 export interface ChatPromptResult {
     chatId: string;
+    model?: string;
+    /**
+     * What the server does next: `prompting` (a reply streams), `login`,
+     * `error` — and `idle` for prompts handled on the spot (`/costs`, …).
+     */
+    status?: string;
 }
 
 export interface ChatDeleteParams {
@@ -461,6 +529,10 @@ export interface RecentWorkspace {
      * (native separators, decoded, `~`-shortened on POSIX). Not persisted.
      */
     displayPath?: string;
+    /** Chats remembered for this folder (from the chat cache). Not persisted. */
+    chatCount?: number;
+    /** Whether the folder is currently a sidebar workspace. Not persisted. */
+    inSidebar?: boolean;
 }
 
 export interface WelcomeData {
@@ -471,6 +543,7 @@ export interface WelcomeData {
 
 export type IpcMessageType =
     | 'webview/ready'
+    | 'server/setTrust'
     | 'chat/userPrompt'
     | 'chat/queryContext'
     | 'chat/queryCommands'
@@ -481,6 +554,8 @@ export type IpcMessageType =
     | 'chat/removeFlag'
     | 'chat/fork'
     | 'chat/update'
+    | 'chat/list'
+    | 'chat/open'
     | 'chat/toolCallApprove'
     | 'chat/toolCallReject'
     | 'chat/promptStop'

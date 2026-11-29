@@ -110,6 +110,82 @@ html[data-editor="desktop"] {
 }
 
 /* ═══════════════════════════════════════════════════
+ * Shell tokens (--sh-*) — the desktop's own chrome: sidebar, empty
+ * state, menus, toasts, dialogs (src/renderer/shell.css). Same palette
+ * as the --eca-* webview tokens above, finer grained. Prefixed so they
+ * can't collide with anything the embedded webview defines.
+ * ═══════════════════════════════════════════════════ */
+html[data-editor="desktop"] {
+  color-scheme: dark;
+  --sh-font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --sh-font-mono: 'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, Consolas, monospace;
+  --sh-font-brand: 'Cairo', var(--sh-font-ui);
+  --sh-sidebar-w: 272px;
+  --sh-row-h: 30px;
+
+  --sh-accent: #00a5b8;
+  --sh-bg: #0c0c0c;
+  --sh-bg-sidebar: #080808;
+  --sh-bg-panel: #131313;
+  --sh-bg-panel-2: #1a1a1a;
+  --sh-bg-elev: #161616;
+  --sh-bg-input: #101010;
+  --sh-bg-hover: rgba(255, 255, 255, 0.055);
+  --sh-bg-active: rgba(255, 255, 255, 0.09);
+  --sh-border: #212121;
+  --sh-border-strong: #2d2d2d;
+  --sh-fg: #e0e4ea;
+  --sh-fg-muted: #8a8f98;
+  --sh-fg-subtle: #5f646c;
+  --sh-code-bg: #0f0f0f;
+  --sh-tooltip-bg: #262626;
+  --sh-scrim: rgba(0, 0, 0, 0.58);
+  --sh-shadow: 0 16px 48px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.045);
+  --sh-shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.45);
+  --sh-ok: #3fbf6f;
+  --sh-warn: #cca700;
+  --sh-approval: #e8850c;
+  --sh-danger: #f14c4c;
+  --sh-info: #4ea1ff;
+  --sh-accent-text: var(--sh-accent);
+}
+
+html[data-editor="desktop"][data-theme="light"] {
+  color-scheme: light;
+  --sh-accent: #00a5b8;
+  --sh-bg: #ffffff;
+  --sh-bg-sidebar: #f4f5f7;
+  --sh-bg-panel: #f7f8fa;
+  --sh-bg-panel-2: #f1f3f5;
+  --sh-bg-elev: #ffffff;
+  --sh-bg-input: #ffffff;
+  --sh-bg-hover: rgba(15, 23, 42, 0.05);
+  --sh-bg-active: rgba(15, 23, 42, 0.085);
+  --sh-border: #e4e7eb;
+  --sh-border-strong: #d5d9df;
+  --sh-fg: #1f2328;
+  --sh-fg-muted: #5c6470;
+  --sh-fg-subtle: #8c94a0;
+  --sh-code-bg: #f6f8fa;
+  --sh-tooltip-bg: #1f2328;
+  --sh-scrim: rgba(15, 23, 42, 0.32);
+  --sh-shadow: 0 16px 48px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --sh-shadow-sm: 0 4px 16px rgba(15, 23, 42, 0.1);
+  --sh-ok: #1f8a46;
+  --sh-warn: #9a7d00;
+  --sh-approval: #c2410c;
+  --sh-danger: #c81f1f;
+  --sh-info: #0b66c3;
+  --sh-accent-text: color-mix(in srgb, var(--sh-accent) 78%, black);
+}
+
+html[data-editor="desktop"] {
+  --sh-accent-strong: color-mix(in srgb, var(--sh-accent) 80%, black);
+  --sh-accent-soft: color-mix(in srgb, var(--sh-accent) 14%, transparent);
+  --sh-accent-line: color-mix(in srgb, var(--sh-accent) 45%, transparent);
+}
+
+/* ═══════════════════════════════════════════════════
  * Light theme override
  *
  * Activates when theme-bootstrap sets data-theme="light" on <html>.
@@ -200,6 +276,22 @@ html[data-editor="desktop"][data-theme="light"] {
 }
 
 /* ═══════════════════════════════════════════════════
+ * Appearance preferences (theme-bootstrap.ts)
+ * ═══════════════════════════════════════════════════ */
+
+/* Interface font: the chat webview's own stack unless the user (or a
+   user theme) picked one via --eca-ui-font. */
+html[data-editor="desktop"] :is(body, #root) {
+  font-family: var(--eca-ui-font, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu,
+    Cantarell, "Open Sans", "Helvetica Neue", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji");
+}
+
+/* Compact sidebar density. */
+html.sh-density-compact[data-editor="desktop"] {
+  --sh-row-h: 26px;
+}
+
+/* ═══════════════════════════════════════════════════
  * Layout modes
  *
  *   mobile  (<768px)  — drawer sidebar, mobile title bar
@@ -229,10 +321,11 @@ html[data-editor="desktop"][data-theme="light"] {
 
 /* ── Big mode (≥1100px): centered content, card-style prompt ── */
 @media (min-width: 1100px) {
-  /* Constrain content width and center */
+  /* Constrain content width and center (Settings › Appearance › Chat
+     width sets --sh-chat-w: 64em for "Wide", none for "Full"). */
   [data-editor="desktop"] .messages-container,
   [data-editor="desktop"] .prompt-area {
-    max-width: 52em;
+    max-width: var(--sh-chat-w, 52em);
     margin-left: auto;
     margin-right: auto;
     width: 100%;

@@ -29,7 +29,7 @@ vi.mock('electron', () => ({
     BrowserWindow: vi.fn(),
 }));
 
-import { dispatch } from '../router';
+import { dispatch, dispatchLocal } from '../router';
 import type { RouteContext } from '../router';
 
 function makeCtx(overrides: Partial<RouteContext> = {}): {
@@ -42,6 +42,9 @@ function makeCtx(overrides: Partial<RouteContext> = {}): {
     chatState: {
         removePendingChat: ReturnType<typeof vi.fn>;
         addOrUpdateEntry: ReturnType<typeof vi.fn>;
+        hasEntry: ReturnType<typeof vi.fn>;
+        getEntry: ReturnType<typeof vi.fn>;
+        setTitle: ReturnType<typeof vi.fn>;
         selectedChatId: string | null;
     };
     mainWindow: {
@@ -57,6 +60,10 @@ function makeCtx(overrides: Partial<RouteContext> = {}): {
     const chatState = {
         removePendingChat: vi.fn(),
         addOrUpdateEntry: vi.fn(),
+        // The sidebar already knows the chat called "existing".
+        hasEntry: vi.fn((id: string) => id === 'existing'),
+        getEntry: vi.fn((_id: string): { title: string; status: string } | undefined => undefined),
+        setTitle: vi.fn(),
         selectedChatId: null as string | null,
     };
     const mainWindow = {
@@ -149,6 +156,68 @@ describe('router.dispatch', () => {
             expect(partial.title.endsWith('…')).toBe(true);
         });
 
+        it('treats an up-front chat id the sidebar does not know yet as a new chat', async () => {
+            const { ctx, conn, chatState } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ chatId: 'minted-by-webview' });
+
+            await dispatch(ctx, {
+                type: 'chat/userPrompt' as never,
+                data: { chatId: 'minted-by-webview', prompt: '/costs' },
+            });
+
+            expect(chatState.removePendingChat).toHaveBeenCalledOnce();
+            expect(chatState.addOrUpdateEntry).toHaveBeenCalledWith('minted-by-webview', {
+                title: '/costs',
+                status: 'generating',
+            });
+        });
+
+        it('marks a new chat idle when the server handled the prompt on the spot', async () => {
+            const { ctx, conn, chatState } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ chatId: 'cmd-chat', status: 'idle' });
+
+            await dispatch(ctx, {
+                type: 'chat/userPrompt' as never,
+                data: { prompt: '/costs' },
+            });
+
+            expect(chatState.addOrUpdateEntry).toHaveBeenCalledWith('cmd-chat', { title: '/costs', status: 'idle' });
+        });
+
+        it('keeps the status the server announced before answering, only naming the chat', async () => {
+            const { ctx, conn, chatState } = makeCtx();
+            // chat/opened + chat/statusChanged(idle) arrive before the response.
+            conn.sendRequest.mockImplementation(async () => {
+                chatState.getEntry.mockImplementation((id: string) =>
+                    id === 'minted' ? { title: 'New Chat', status: 'idle' } : undefined);
+                return { chatId: 'minted', status: 'prompting' };
+            });
+
+            await dispatch(ctx, {
+                type: 'chat/userPrompt' as never,
+                data: { chatId: 'minted', prompt: '/costs' },
+            });
+
+            expect(chatState.addOrUpdateEntry).not.toHaveBeenCalled();
+            expect(chatState.setTitle).toHaveBeenCalledWith('minted', '/costs');
+        });
+
+        it('keeps a title the server already gave the new chat', async () => {
+            const { ctx, conn, chatState } = makeCtx();
+            conn.sendRequest.mockImplementation(async () => {
+                chatState.getEntry.mockReturnValue({ title: 'Fixing the build', status: 'running' });
+                return { chatId: 'minted', status: 'prompting' };
+            });
+
+            await dispatch(ctx, {
+                type: 'chat/userPrompt' as never,
+                data: { chatId: 'minted', prompt: 'fix the build please' },
+            });
+
+            expect(chatState.setTitle).not.toHaveBeenCalled();
+            expect(chatState.addOrUpdateEntry).not.toHaveBeenCalled();
+        });
+
         it('does not touch the sidebar when chatId is provided (existing chat)', async () => {
             const { ctx, conn, chatState } = makeCtx();
             conn.sendRequest.mockResolvedValue({ chatId: 'existing' });
@@ -161,6 +230,25 @@ describe('router.dispatch', () => {
             expect(chatState.removePendingChat).not.toHaveBeenCalled();
             expect(chatState.addOrUpdateEntry).not.toHaveBeenCalled();
             expect(chatState.selectedChatId).toBe('existing');
+        });
+    });
+
+    describe('dispatchLocal (no server needed)', () => {
+        it('reads and writes the global config file without any connection', () => {
+            const send = vi.fn();
+            expect(dispatchLocal(send, { type: 'editor/readGlobalConfig' as never, data: { requestId: 'r-1' } })).toBe(true);
+            expect(send).toHaveBeenCalledWith('editor/readGlobalConfig', { contents: '', path: '/p', exists: false, requestId: 'r-1' });
+
+            expect(dispatchLocal(send, { type: 'editor/writeGlobalConfig' as never, data: { requestId: 'r-2', contents: '{}' } })).toBe(true);
+            expect(editorActionsMock.writeGlobalConfig).toHaveBeenCalledWith({ contents: '{}' });
+            expect(send).toHaveBeenCalledWith('editor/writeGlobalConfig', { ok: true, path: '/p', requestId: 'r-2' });
+
+            expect(dispatchLocal(send, { type: 'editor/openGlobalConfig' as never, data: {} })).toBe(true);
+            expect(editorActionsMock.openGlobalConfig).toHaveBeenCalled();
+        });
+
+        it('declines anything that needs a server', () => {
+            expect(dispatchLocal(vi.fn(), { type: 'chat/userPrompt' as never, data: {} })).toBe(false);
         });
     });
 

@@ -164,6 +164,65 @@ describe('EcaServer', () => {
         });
     });
 
+    describe('startup progress', () => {
+        // The status is driven by start(), which needs a spawned process;
+        // set it directly to exercise the progress reporting.
+        const setStatus = (s: EcaServer, status: EcaServerStatus): void => {
+            Object.assign(s, { _status: status });
+        };
+
+        it('reports nothing while stopped or running', () => {
+            const s = new EcaServer();
+            expect(s.getStartupProgress()).toBeNull();
+            setStatus(s, EcaServerStatus.Running);
+            expect(s.getStartupProgress()).toBeNull();
+        });
+
+        it('reports an indeterminate step while starting', () => {
+            const s = new EcaServer();
+            setStatus(s, EcaServerStatus.Starting);
+            expect(s.getStartupProgress()).toEqual({ label: 'Starting ECA server', n: 0, total: 0, phase: 'spawn' });
+        });
+
+        it('reports the download stage with bytes while the managed binary downloads', () => {
+            const s = new EcaServer();
+            setStatus(s, EcaServerStatus.Starting);
+            Object.assign(s, {
+                _phase: 'Downloading ECA server 1.2.3',
+                _phaseKind: 'download',
+                _download: { received: 512, total: 2048 },
+            });
+            expect(s.getStartupProgress()).toEqual({
+                label: 'Downloading ECA server 1.2.3',
+                n: 0,
+                total: 0,
+                phase: 'download',
+                download: { received: 512, total: 2048 },
+            });
+        });
+
+        it('counts init tasks and names the one in progress while initializing', () => {
+            const s = new EcaServer();
+            const onProgress = vi.fn();
+            s.onProgress = onProgress;
+            setStatus(s, EcaServerStatus.Initializing);
+
+            s.recordInitProgress({ taskId: 't1', title: 'Loading models', type: 'start' });
+            s.recordInitProgress({ taskId: 't2', title: 'Starting MCP servers', type: 'start' });
+            s.recordInitProgress({ taskId: 't1', title: 'Loading models', type: 'finish' });
+
+            expect(s.getStartupProgress()).toEqual({ label: 'Starting MCP servers', n: 2, total: 2, phase: 'init' });
+            expect(onProgress).toHaveBeenCalledTimes(3);
+        });
+
+        it('starts without a last error or server version', () => {
+            const s = new EcaServer();
+            expect(s.lastError).toBeNull();
+            expect(s.serverVersion).toBeNull();
+            expect(() => s.resetRestartAttempts()).not.toThrow();
+        });
+    });
+
     describe('getArtifactName', () => {
         const cases: Array<[NodeJS.Platform, string, string]> = [
             ['darwin', 'x64', 'eca-native-macos-amd64.zip'],

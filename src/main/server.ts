@@ -34,6 +34,9 @@ import { FLATPAK_SPAWN, HOST_SPAWN_ARGS, hostSpawnAvailable, isFlatpak, sanitize
 import { resolveShellEnv } from './shell-env';
 import { compareVersions } from './version';
 
+/** Stderr lines older than this say nothing about a failure happening now. */
+const STDERR_RELEVANCE_MS = 30_000;
+
 // ── GitHub release shape (narrow type guard) ──
 // Replaces the audit-flagged `releases[0]?.tag_name` access on `unknown`.
 interface GitHubRelease {
@@ -51,6 +54,20 @@ function isGitHubRelease(v: unknown): v is GitHubRelease {
 
 function isGitHubReleaseArray(v: unknown): v is GitHubRelease[] {
     return Array.isArray(v) && (v.length === 0 || isGitHubRelease(v[0]));
+}
+
+/** Startup stages: getting the binary (check, download, verify, install), spawning, initializing. */
+export type StartupPhase = 'update-check' | 'download' | 'verify' | 'install' | 'spawn' | 'init';
+
+/** What a starting server is doing, for progress UIs (see EcaServer.getStartupProgress). */
+export interface StartupProgress {
+    label: string;
+    /** Current init step (1-based) and step count; both 0 while unknown. */
+    n: number;
+    total: number;
+    phase?: StartupPhase;
+    /** While the managed binary downloads: bytes received / expected (total 0 = unknown). */
+    download?: { received: number; total: number };
 }
 
 export enum EcaServerStatus {
@@ -179,7 +196,10 @@ function fetchText(url: string): Promise<string> {
     );
 }
 
-function downloadFileOnce(url: string, destPath: string): Promise<void> {
+/** Bytes received so far and the expected total (0 when the server sent no length). */
+export type DownloadProgressFn = (received: number, total: number) => void;
+
+function downloadFileOnce(url: string, destPath: string, onProgress?: DownloadProgressFn): Promise<void> {
     return new Promise((resolve, reject) => {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
@@ -210,6 +230,16 @@ function downloadFileOnce(url: string, destPath: string): Promise<void> {
                 return;
             }
             res.on('error', (err) => fail(err));
+            if (onProgress) {
+                const length = Number((res as { headers?: Record<string, unknown> }).headers?.['content-length']);
+                const total = Number.isFinite(length) && length > 0 ? length : 0;
+                let received = 0;
+                onProgress(0, total);
+                res.on('data', (chunk: { length: number }) => {
+                    received += chunk.length;
+                    onProgress(received, total);
+                });
+            }
             res.pipe(file);
             file.on('finish', () => {
                 if (settled) return;
@@ -266,9 +296,9 @@ async function withRetry<T>(
         : new Error(`${opts.label} failed after retries`);
 }
 
-function downloadFile(url: string, destPath: string): Promise<void> {
+function downloadFile(url: string, destPath: string, onProgress?: DownloadProgressFn): Promise<void> {
     return withRetry(
-        () => downloadFileOnce(url, destPath),
+        () => downloadFileOnce(url, destPath, onProgress),
         {
             maxRetries: DOWNLOAD_MAX_RETRIES,
             baseDelayMs: DOWNLOAD_RETRY_DELAY_MS,
@@ -350,9 +380,29 @@ export class EcaServer {
     // "never received any progress" (== 0) from "received progress
     // but went quiet for a while" (> 0).
     private _lastProgressAt: number = 0;
+    // Titles of the init tasks announced via $/progress, for the
+    // "Initializing 2/5 · Loading models" progress line.
+    private _initTaskTitles = new Map<string, string>();
+    // What `start()` is doing before `initialize` (checking for updates,
+    // downloading, spawning) — the startup progress label, and its stage.
+    private _phase = '';
+    private _phaseKind: StartupPhase = 'spawn';
+    // Why the server last failed (start error or unexpected exit), for the
+    // sidebar's inline error. Cleared once a start succeeds.
+    private _lastError: string | null = null;
+    // Last stderr lines, to point at the likely cause of a failure.
+    /** Last stderr lines (with when they came) since the current start. */
+    private _recentStderr: Array<{ at: number; line: string }> = [];
+    private _serverVersion: string | null = null;
+    // Bytes of the managed binary downloaded so far (this instance's
+    // download only), for progress bars; null when not downloading.
+    private _download: { received: number; total: number } | null = null;
+    private _downloadReportedAt = 0;
 
     // Public callbacks — set by bridge after construction
     onStatusChanged: (status: EcaServerStatus) => void = () => {};
+    // Startup progress changed (phase label or init tasks); see getStartupProgress.
+    onProgress: () => void = () => {};
     onLog: (msg: string) => void = (msg) => console.log('[ECA Server]', msg);
     // Invoked exactly once per `start()` call, right after the JSON-RPC
     // connection has been created and `listen()` has been called, but
@@ -364,6 +414,13 @@ export class EcaServer {
     // (no buffering, no replay). Callers MUST synchronously register
     // every notification handler they care about inside this callback.
     onConnectionReady: (conn: rpc.MessageConnection) => void = () => {};
+
+    /**
+     * Config sent as `initializationOptions` in `initialize` — the lowest
+     * priority config source after ECA's defaults (the user's config files
+     * win). Set before `start()`.
+     */
+    initializationOptions?: Record<string, unknown>;
 
     constructor(private preferencesStore?: PreferencesStore) {}
 
@@ -377,7 +434,100 @@ export class EcaServer {
 
     private setStatus(status: EcaServerStatus): void {
         this._status = status;
+        if (status === EcaServerStatus.Running) {
+            this._lastError = null;
+            this._phase = '';
+        }
         this.onStatusChanged(status);
+    }
+
+    private setPhase(phase: string, kind: StartupPhase): void {
+        this._phase = phase;
+        this._phaseKind = kind;
+        this.onProgress();
+    }
+
+    /** Why the server last failed, or null. Cleared by a successful start. */
+    get lastError(): string | null {
+        return this._lastError;
+    }
+
+    /** Server version reported by `initialize`, once known. */
+    get serverVersion(): string | null {
+        return this._serverVersion;
+    }
+
+    /** Forget the auto-restart streak (a user-triggered retry starts fresh). */
+    resetRestartAttempts(): void {
+        this._restartAttempts = 0;
+    }
+
+    /**
+     * True while `stop()` runs: the status still reads Running (or
+     * Starting / Initializing) until the process is gone, but the server
+     * is shutting down and must not be sent anything new.
+     */
+    get isStopping(): boolean {
+        return this._stopping > 0;
+    }
+
+    /** True while an auto-restart after a crash is scheduled. */
+    get hasPendingRestart(): boolean {
+        return this._restartTimer !== null;
+    }
+
+    /**
+     * What the server is doing while it starts, for progress UIs.
+     * `n`/`total` count init tasks (1-based current step); both are 0
+     * while the step count is unknown (before `initialize`).
+     */
+    getStartupProgress(): StartupProgress | null {
+        if (this._status === EcaServerStatus.Starting) {
+            return {
+                label: this._phase || 'Starting ECA server',
+                n: 0,
+                total: 0,
+                phase: this._phaseKind,
+                ...(this._download ? { download: { ...this._download } } : {}),
+            };
+        }
+        if (this._status === EcaServerStatus.Initializing) {
+            const total = this._initTasks.size;
+            const done = Array.from(this._initTasks.values()).filter((t) => t === 'finish').length;
+            let label = 'Initializing';
+            for (const [taskId, state] of this._initTasks) {
+                if (state === 'start') label = this._initTaskTitles.get(taskId) || label;
+            }
+            return { label, n: total === 0 ? 0 : Math.min(done + 1, total), total, phase: 'init' };
+        }
+        return null;
+    }
+
+    private recordStderr(text: string): void {
+        const at = Date.now();
+        for (const line of text.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            this._recentStderr.push({ at, line: trimmed });
+        }
+        if (this._recentStderr.length > 40) {
+            this._recentStderr.splice(0, this._recentStderr.length - 40);
+        }
+    }
+
+    /**
+     * Record a failure, pointing at the most telling stderr line of the
+     * moments before it — the server logs to stderr, so an error from long
+     * ago (say, an MCP server that failed to start an hour earlier) says
+     * nothing about this failure.
+     */
+    private recordFailure(message: string): void {
+        const since = Date.now() - STDERR_RELEVANCE_MS;
+        const telling = [...this._recentStderr].reverse()
+            .filter((e) => e.at >= since)
+            .map((e) => e.line)
+            .find((l) => /\b(error|exception|fatal|invalid|failed|cannot|could not)\b/i.test(l));
+        this._lastError = telling && !message.includes(telling) ? `${message}\n${telling}` : message;
     }
 
     // ── Init-progress tracking ──
@@ -397,8 +547,10 @@ export class EcaServer {
      */
     recordInitProgress(params: { taskId: string; title: string; type: 'start' | 'finish' }): void {
         this._initTasks.set(params.taskId, params.type);
+        if (params.title) this._initTaskTitles.set(params.taskId, params.title);
         this._lastProgressAt = Date.now();
         this.maybeTransitionToRunning();
+        this.onProgress();
     }
 
     /**
@@ -684,13 +836,25 @@ export class EcaServer {
 
         try {
             this.onLog(`Downloading ECA server ${version} from ${downloadUrl}`);
-            await downloadFile(downloadUrl, zipPath);
+            this._download = { received: 0, total: 0 };
+            this._downloadReportedAt = 0;
+            await downloadFile(downloadUrl, zipPath, (received, total) => {
+                this._download = { received, total };
+                // Chunks arrive every few ms: report a few times per second.
+                const now = Date.now();
+                if (now - this._downloadReportedAt >= 250 || (total > 0 && received >= total)) {
+                    this._downloadReportedAt = now;
+                    this.onProgress();
+                }
+            });
+            this._download = null;
 
             // Supply-chain integrity: verify the downloaded zip against the
             // checksum published alongside the release. Older releases that
             // predate checksum publication log a warning and proceed; MITM
             // scenarios against TLS are the primary threat and HTTPS alone
             // provides baseline protection there. See audit finding C5.
+            this.setPhase(`Verifying ECA server ${version}`, 'verify');
             const expectedHash = await this.getExpectedChecksum(version, artifactName);
             if (expectedHash) {
                 const actualHash = await sha256OfFile(zipPath);
@@ -706,6 +870,7 @@ export class EcaServer {
             }
 
             this.onLog(`Extracting ${artifactName}...`);
+            this.setPhase(`Installing ECA server ${version}`, 'install');
             await extractZip(zipPath, { dir: stageDir });
 
             // Verify the expected binary actually extracted (audit: the prior
@@ -729,6 +894,7 @@ export class EcaServer {
             this.writeVersionFile(version);
             this.onLog(`ECA server ${version} installed successfully`);
         } finally {
+            this._download = null;
             // Removes the zip, extraction leftovers, and (on failure) any
             // tainted artifact so a retry can't pick it up.
             fs.rmSync(stageDir, { recursive: true, force: true });
@@ -754,6 +920,7 @@ export class EcaServer {
         // to the cached binary instead of blocking launch. We still want
         // hard failures (no binary + offline) to produce an actionable
         // error, which we craft below. (Audit finding S3.)
+        this.setPhase('Checking for ECA server updates', 'update-check');
         const latestVersion = await this.getLatestVersionSafe();
         const currentVersion = this.readVersionFile();
 
@@ -764,6 +931,7 @@ export class EcaServer {
 
         if (latestVersion) {
             this.onLog(`Updating ECA server: ${currentVersion || 'none'} -> ${latestVersion}`);
+            this.setPhase(`Downloading ECA server ${latestVersion}`, 'download');
             await this.downloadServer(latestVersion);
             return binaryPath;
         }
@@ -789,6 +957,9 @@ export class EcaServer {
 
     /** Prevents auto-restart from firing while a user-initiated stop is in flight. */
     private _intentionalStop = false;
+
+    /** `stop()` calls in flight (see `isStopping`). */
+    private _stopping = 0;
 
     /** Number of consecutive crashes since the last clean start. */
     private _restartAttempts = 0;
@@ -836,13 +1007,21 @@ export class EcaServer {
             this._connection = null;
         }
         this._intentionalStop = false;
-        this.setStatus(EcaServerStatus.Starting);
         // Reset the init-progress tracker for this attempt. Without
         // this, a previous run's finished tasks would be interpreted
         // as "already done" the moment we transition to Initializing.
         this._initTasks.clear();
+        this._initTaskTitles.clear();
+        this._recentStderr = [];
+        // A different binary may run this time (custom ↔ managed, update).
+        this._serverVersion = null;
+        this._phase = 'Starting ECA server';
+        // A managed binary is checked for updates first.
+        this._phaseKind = this.getCustomBinaryPath() ? 'spawn' : 'update-check';
+        this._download = null;
         this._lastProgressAt = 0;
         this.clearInitTimer();
+        this.setStatus(EcaServerStatus.Starting);
 
         // Attempt-local resources. The failure/cleanup paths below must
         // only ever touch these — never whatever the instance fields
@@ -853,6 +1032,7 @@ export class EcaServer {
         try {
             const serverPath = await this.ensureServer();
             checkpoint();
+            this.setPhase('Starting ECA server', 'spawn');
 
             // M-6 race fix: a user-initiated stop() could have landed while
             // ensureServer() was awaiting (e.g. a slow first-run download).
@@ -920,7 +1100,9 @@ export class EcaServer {
             this._proc = child;
 
             child.stderr?.on('data', (data: Buffer) => {
-                this.onLog(data.toString().trimEnd());
+                const text = data.toString();
+                this.onLog(text.trimEnd());
+                if (this._proc === child) this.recordStderr(text);
             });
 
             // Rejects while `initialize` is in flight if the process dies
@@ -960,6 +1142,11 @@ export class EcaServer {
                 if (this._status === EcaServerStatus.Running
                     || this._status === EcaServerStatus.Initializing) {
                     this.clearInitTimer();
+                    if (!this._intentionalStop) {
+                        this.recordFailure(
+                            `ECA server stopped unexpectedly (exit code ${code}${signal ? `, signal ${signal}` : ''})`,
+                        );
+                    }
                     this.setStatus(EcaServerStatus.Failed);
                     // Only auto-restart on unexpected exits. `stop()` sets
                     // _intentionalStop before invoking kill, so a clean
@@ -977,6 +1164,7 @@ export class EcaServer {
                     return; // handled via `spawnFailure` in start()
                 }
                 this.clearInitTimer();
+                this.recordFailure(`ECA server process error: ${err.message}`);
                 this.setStatus(EcaServerStatus.Failed);
                 if (!this._intentionalStop) {
                     this.scheduleAutoRestart();
@@ -1014,6 +1202,7 @@ export class EcaServer {
                     },
                 },
                 workspaceFolders,
+                ...(this.initializationOptions ? { initializationOptions: this.initializationOptions } : {}),
             });
             let initTimer: NodeJS.Timeout | undefined;
             let initResult: unknown;
@@ -1041,11 +1230,17 @@ export class EcaServer {
             try {
                 const serverVersion = (initResult as { serverInfo?: { version?: string } })
                     ?.serverInfo?.version;
+                if (serverVersion) this._serverVersion = serverVersion;
                 if (serverVersion && compareVersions(serverVersion, MIN_SERVER_VERSION) < 0) {
                     this.onLog(
                         `WARNING: ECA server ${serverVersion} is older than the recommended minimum ${MIN_SERVER_VERSION}. `
                         + `Some features may not work as expected.`,
                     );
+                }
+                // A server that doesn't report its version: the managed
+                // binary's is known from its download marker.
+                if (!this._serverVersion && !this.getCustomBinaryPath()) {
+                    this._serverVersion = this.readVersionFile() || null;
                 }
             } catch { /* version parsing best-effort */ }
 
@@ -1154,6 +1349,7 @@ export class EcaServer {
                 this.invalidateManagedBinary();
             }
 
+            this.recordFailure(message);
             this.setStatus(EcaServerStatus.Failed);
             this.scheduleAutoRestart();
 
@@ -1209,6 +1405,15 @@ export class EcaServer {
     }
 
     async stop(): Promise<void> {
+        this._stopping += 1;
+        try {
+            await this.stopNow();
+        } finally {
+            this._stopping -= 1;
+        }
+    }
+
+    private async stopNow(): Promise<void> {
         // Mark the stop as user-initiated so the `close` handler skips
         // auto-restart. Must be set BEFORE we dispose the connection /
         // kill the process to avoid a race with the close event.

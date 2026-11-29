@@ -11,10 +11,13 @@ vi.mock('../server', () => {
     class EcaServer {
         status = 'Stopped';
         connection = null;
+        lastError: string | null = null;
+        serverVersion: string | null = null;
         onLog: (msg: string) => void = () => {};
         onStatusChanged: (s: string) => void = () => {};
         onConnectionReady: () => void = () => {};
         stop = stopMock;
+        getStartupProgress = () => ({ label: 'Starting ECA server', n: 0, total: 0 });
     }
     return {
         EcaServer,
@@ -185,6 +188,67 @@ describe('SessionManager', () => {
                 workspaceFolder: folder,
                 status: 'Stopped',
             });
+        });
+    });
+
+    describe('workspaces', () => {
+        it('createSession keeps lastActive / expanded and tags chats with the session id', () => {
+            const s = mgr.createSession(folder, { lastActive: 123, expanded: false });
+            expect(s.lastActive).toBe(123);
+            expect(s.expanded).toBe(false);
+            s.chatState.addOrUpdateEntry('c', { title: 'C' });
+            expect(s.chatState.getChatListUpdate().entries[0].workspaceId).toBe(s.id);
+        });
+
+        it('findSessionByUri finds a session by its folder uri', () => {
+            const s = mgr.createSession(folder);
+            expect(mgr.findSessionByUri(folder.uri)).toBe(s);
+            expect(mgr.findSessionByUri('file:///elsewhere')).toBeUndefined();
+        });
+
+        it('moveSession reorders sessions (clamped)', () => {
+            const a = mgr.createSession({ name: 'a', uri: 'file:///a' });
+            const b = mgr.createSession({ name: 'b', uri: 'file:///b' });
+            const c = mgr.createSession({ name: 'c', uri: 'file:///c' });
+            mgr.moveSession(c.id, 0);
+            expect(mgr.getAllSessions()).toEqual([c, a, b]);
+            mgr.moveSession(c.id, 10);
+            expect(mgr.getAllSessions()).toEqual([a, b, c]);
+        });
+
+        it('getSessionForChat still finds a chat hidden while its delete is pending', () => {
+            const s = mgr.createSession(folder);
+            s.chatState.addOrUpdateEntry('c', { title: 'C' });
+            s.chatState.hide('c');
+            expect(mgr.getSessionForChat('c')).toBe(s);
+        });
+
+        it('getWorkspaceInfoList maps server statuses to sidebar states', () => {
+            const sleeping = mgr.createSession({ name: 'zzz', uri: 'file:///zzz' });
+            const starting = mgr.createSession({ name: 'up', uri: 'file:///up' });
+            const failed = mgr.createSession({ name: 'bad', uri: 'file:///bad' });
+            const running = mgr.createSession({ name: 'ok', uri: 'file:///ok' });
+            (starting.ecaServer as unknown as { status: string }).status = 'Initializing';
+            Object.assign(failed.ecaServer, { status: 'Failed', lastError: 'Invalid config\nline 12' });
+            Object.assign(running.ecaServer, { status: 'Running', serverVersion: '0.180.2' });
+            mgr.activeSessionId = running.id;
+
+            const { workspaces, activeWorkspaceId } = mgr.getWorkspaceInfoList();
+            expect(activeWorkspaceId).toBe(running.id);
+            const byName = Object.fromEntries(workspaces.map((w) => [w.name, w]));
+            expect(byName.zzz).toMatchObject({ id: sleeping.id, status: 'sleeping', progress: null, error: null });
+            expect(byName.up).toMatchObject({ status: 'starting', progress: { label: 'Starting ECA server' } });
+            expect(byName.bad).toMatchObject({
+                status: 'failed',
+                error: { title: 'ECA server failed to start', detail: 'Invalid config\nline 12' },
+            });
+            expect(byName.ok).toMatchObject({ status: 'running', serverVersion: '0.180.2', uri: 'file:///ok' });
+        });
+
+        it('calls a crash after running a crash, not a failed start', () => {
+            const s = mgr.createSession(folder);
+            Object.assign(s.ecaServer, { status: 'Failed', lastError: 'ECA server stopped unexpectedly (exit code 1)' });
+            expect(mgr.getWorkspaceInfoList().workspaces[0].error?.title).toBe('ECA server crashed');
         });
     });
 

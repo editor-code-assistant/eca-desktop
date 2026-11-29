@@ -25,7 +25,8 @@ vi.mock('electron', () => ({
 // Stub the router so we can tell when it was called without actually
 // exercising a real JSON-RPC connection.
 const dispatchMock = vi.hoisted(() => vi.fn(async () => true));
-vi.mock('../router', () => ({ dispatch: dispatchMock }));
+const dispatchLocalMock = vi.hoisted(() => vi.fn((_send: unknown, message: { type: string }) => message.type === 'editor/readGlobalConfig'));
+vi.mock('../router', () => ({ dispatch: dispatchMock, dispatchLocal: dispatchLocalMock }));
 
 // log-store: the Logs tab handlers reach for this; keep it trivial.
 vi.mock('../log-store', () => ({
@@ -50,6 +51,7 @@ vi.mock('../server', () => ({
 }));
 
 import { createBridge, dropSessionCaches } from '../bridge';
+import { ChatState } from '../chat-state';
 import { CONTENT_BATCH_MS, CONTENT_BATCH_MAX_EVENTS } from '../constants';
 
 // ── Test doubles ──
@@ -81,10 +83,13 @@ function makeFakeConnection() {
 interface FakeSession {
     id: string;
     workspaceFolder: { name: string; uri: string };
+    lastActive?: number;
     ecaServer: {
         status: string;
         connection: unknown;
         onStatusChanged: (s: string) => void;
+        onProgress?: () => void;
+        onConnectionReady?: () => void;
     };
     chatState: {
         rehydrate: ReturnType<typeof vi.fn>;
@@ -99,6 +104,18 @@ interface FakeSession {
         markToolCallWaitingApproval: ReturnType<typeof vi.fn>;
         markToolCallNotWaitingApproval: ReturnType<typeof vi.fn>;
         cachePayload: ReturnType<typeof vi.fn>;
+        resetRuntimeState: ReturnType<typeof vi.fn>;
+        getEntry: () => undefined;
+        clearUnread: ReturnType<typeof vi.fn>;
+        markUnread: ReturnType<typeof vi.fn>;
+        getCacheableChats: () => unknown[];
+        dropStaleCachedEntries: () => string[];
+        addServerKnownEntries: ReturnType<typeof vi.fn>;
+        hasEntry: () => boolean;
+        hasBeenOpened: () => boolean;
+        hide: ReturnType<typeof vi.fn>;
+        unhide: ReturnType<typeof vi.fn>;
+        isHidden: () => boolean;
         selectedChatId: string | null;
     };
 }
@@ -125,29 +142,97 @@ function makeFakeSession(id = 's-1'): FakeSession {
             markToolCallWaitingApproval: vi.fn(),
             markToolCallNotWaitingApproval: vi.fn(),
             cachePayload: vi.fn(),
+            resetRuntimeState: vi.fn(),
+            getEntry: () => undefined,
+            clearUnread: vi.fn(),
+            markUnread: vi.fn(),
+            getCacheableChats: () => [],
+            dropStaleCachedEntries: () => [],
+            addServerKnownEntries: vi.fn(),
+            hasEntry: () => false,
+            hasBeenOpened: () => false,
+            hide: vi.fn(),
+            unhide: vi.fn(),
+            isHidden: () => false,
             selectedChatId: null,
         },
     };
 }
 
-function makeFakeSessionManager(sessions: FakeSession[] = []): EventEmitter & {
-    getActiveSession: () => FakeSession | undefined;
-    getAllSessions: () => FakeSession[];
-    getSession: (id: string) => FakeSession | undefined;
-    getSessionForChat: (id: string) => FakeSession | undefined;
+function makeFakeSessionManager(sessions: Array<FakeSession | RealSession> = []): EventEmitter & {
+    getActiveSession: () => FakeSession | RealSession | undefined;
+    getAllSessions: () => Array<FakeSession | RealSession>;
+    getSession: (id: string) => FakeSession | RealSession | undefined;
+    getSessionForChat: (id: string) => FakeSession | RealSession | undefined;
     getSessionInfoList: () => { sessions: unknown[]; activeSessionId: string | null };
+    getWorkspaceInfoList: () => { workspaces: unknown[]; activeWorkspaceId: string | null };
     activeSessionId: string | null;
 } {
     const emitter = new EventEmitter();
     const api = Object.assign(emitter, {
         activeSessionId: sessions[0]?.id ?? null,
-        getActiveSession: (): FakeSession | undefined => sessions.find((s) => s.id === api.activeSessionId),
-        getAllSessions: (): FakeSession[] => sessions,
-        getSession: (id: string): FakeSession | undefined => sessions.find((s) => s.id === id),
-        getSessionForChat: (): FakeSession | undefined => undefined,
+        getActiveSession: () => sessions.find((s) => s.id === api.activeSessionId),
+        getAllSessions: () => sessions,
+        getSession: (id: string) => sessions.find((s) => s.id === id),
+        getSessionForChat: (chatId: string) => sessions.find((s) => s.chatState.hasEntry(chatId)),
         getSessionInfoList: () => ({ sessions: [], activeSessionId: api.activeSessionId }),
+        getWorkspaceInfoList: () => ({ workspaces: [], activeWorkspaceId: api.activeSessionId }),
     });
     return api;
+}
+
+/** A session with a real ChatState, for behaviour that depends on entries. */
+interface RealSession {
+    id: string;
+    workspaceFolder: { name: string; uri: string };
+    lastActive: number;
+    expanded: boolean;
+    ecaServer: {
+        status: string;
+        connection: ReturnType<typeof makeFakeConnection> | null;
+        onStatusChanged: (s: string) => void;
+        onProgress?: () => void;
+        onConnectionReady?: () => void;
+    };
+    chatState: ChatState;
+}
+
+function makeRealSession(id: string, status = 'Running'): RealSession {
+    const workspaceFolder = { name: id, uri: `file:///tmp/${id}` };
+    return {
+        id,
+        workspaceFolder,
+        lastActive: 0,
+        expanded: true,
+        ecaServer: {
+            status,
+            connection: status === 'Stopped' ? null : makeFakeConnection(),
+            onStatusChanged: () => {},
+        },
+        chatState: new ChatState([workspaceFolder], id),
+    };
+}
+
+/** In-memory stand-in for ChatMetaStore. */
+function makeMetaStore() {
+    const chats = new Map<string, Record<string, unknown>>();
+    return {
+        chats,
+        get: (id: string) => ({ ...(chats.get(id) ?? {}) }),
+        update: vi.fn((id: string, patch: Record<string, unknown>) => {
+            const merged = { ...(chats.get(id) ?? {}), ...patch };
+            for (const [k, v] of Object.entries(merged)) {
+                if (v === undefined || v === false) Reflect.deleteProperty(merged, k);
+            }
+            if (Object.keys(merged).length) chats.set(id, merged);
+            else chats.delete(id);
+            return merged;
+        }),
+        remove: vi.fn((id: string) => { chats.delete(id); }),
+        pendingChatIds: () => Array.from(chats.entries())
+            .filter(([, m]) => m.pendingDelete || m.pendingTitle !== undefined)
+            .map(([id]) => id),
+    };
 }
 
 function makeFakeMainWindow(id = 1): {
@@ -547,6 +632,687 @@ describe('bridge', () => {
 
             expect(dispatchMock).not.toHaveBeenCalled();
             log.mockRestore();
+        });
+    });
+
+    // ── Workspaces: sleeping, unread, chat organisation ──
+
+    const trusted = { sender: { id: 1 } };
+
+    function serverMessagesOf(mainWindow: ReturnType<typeof makeFakeMainWindow>): { type: string; data: unknown }[] {
+        return mainWindow.webContents.send.mock.calls
+            .filter(([channel]) => channel === 'server-message')
+            .map(([, payload]) => payload as { type: string; data: unknown });
+    }
+
+    function lastChatListUpdate(mainWindow: ReturnType<typeof makeFakeMainWindow>) {
+        const calls = mainWindow.webContents.send.mock.calls.filter(([channel]) => channel === 'chat-list-update');
+        return calls[calls.length - 1]?.[1] as { entries: Array<Record<string, unknown>>; activeWorkspaceId: string | null };
+    }
+
+    function methodsCalled(conn: ReturnType<typeof makeFakeConnection>): string[] {
+        return conn.sendRequest.mock.calls.map((c) => ((c as unknown[])[0] as { method: string }).method);
+    }
+
+    /** A fake server answering chat/list with `chats` and everything else with `{}`. */
+    function serverWithChats(chats: Array<{ id: string; title: string }>) {
+        const conn = makeFakeConnection();
+        conn.sendRequest.mockImplementation((async (type: { method: string }) =>
+            type.method === 'chat/list'
+                ? { chats: chats.map((c) => ({ status: 'idle', messageCount: 1, ...c })) }
+                : { found: true }) as never);
+        return conn;
+    }
+
+    function setupWorkspace(status = 'Running') {
+        const session = makeRealSession('ws-a', status);
+        const sessionManager = makeFakeSessionManager([session]);
+        const mainWindow = makeFakeMainWindow(1);
+        const meta = makeMetaStore();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const bridge = createBridge(mainWindow as any, sessionManager as any, { chatMeta: meta as any });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        bridge.attachSession(session as any);
+        const wake = vi.fn();
+        sessionManager.on('wake-requested', wake);
+        return { session, sessionManager, mainWindow, meta, bridge, wake, handler: ipcHandlers.get('webview-message')! };
+    }
+
+    describe('sleeping workspaces', () => {
+        function setupAsleep() {
+            const ctx = setupWorkspace('Stopped');
+            ctx.session.chatState.addCachedEntries([
+                { id: 'c1', title: 'Cached one', updatedAt: 200 },
+                { id: 'c2', title: 'Cached two', updatedAt: 100 },
+            ]);
+            return ctx;
+        }
+
+        it('answers chat/list from the sidebar state without waking the workspace', async () => {
+            const { mainWindow, wake, handler } = setupAsleep();
+
+            await handler(trusted, { type: 'chat/list', data: { requestId: 'r-1', limit: 1 } });
+
+            const answer = serverMessagesOf(mainWindow).find((m) => m.type === 'chat/list');
+            expect(answer?.data).toEqual({
+                requestId: 'r-1',
+                chats: [{ id: 'c1', title: 'Cached one', updatedAt: 200, status: 'idle', messageCount: 0 }],
+            });
+            expect(wake).not.toHaveBeenCalled();
+            expect(dispatchMock).not.toHaveBeenCalled();
+        });
+
+        it('serves the global config file locally, without waking or queueing', async () => {
+            const { wake, handler } = setupAsleep();
+
+            await handler(trusted, { type: 'editor/readGlobalConfig', data: { requestId: 'c-1' } });
+
+            expect(dispatchLocalMock).toHaveBeenCalledWith(expect.any(Function), { type: 'editor/readGlobalConfig', data: { requestId: 'c-1' } });
+            expect(wake).not.toHaveBeenCalled();
+            expect(dispatchMock).not.toHaveBeenCalled();
+        });
+
+        it('ignores the webview\'s trust default (server/setTrust) without waking', async () => {
+            const { wake, handler } = setupAsleep();
+
+            await handler(trusted, { type: 'server/setTrust', data: true });
+
+            expect(wake).not.toHaveBeenCalled();
+            expect(dispatchMock).not.toHaveBeenCalled();
+        });
+
+        it('answers incidental queries with empty results without waking', async () => {
+            const { mainWindow, wake, handler } = setupAsleep();
+
+            await handler(trusted, { type: 'chat/queryCommands', data: { requestId: 'q-1', query: '' } });
+
+            expect(serverMessagesOf(mainWindow)).toContainEqual({
+                type: 'chat/queryCommands',
+                data: { commands: [], requestId: 'q-1' },
+            });
+            expect(wake).not.toHaveBeenCalled();
+        });
+
+        it('queues a prompt, wakes the workspace and replays the prompt once it runs', async () => {
+            const { session, wake, handler } = setupAsleep();
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+            await handler(trusted, { type: 'chat/userPrompt', data: { chatId: 'c1', prompt: 'hi' } });
+            expect(wake).toHaveBeenCalledWith('ws-a');
+            expect(dispatchMock).not.toHaveBeenCalled();
+
+            session.ecaServer.connection = serverWithChats([{ id: 'c1', title: 'Cached one' }]);
+            session.ecaServer.status = 'Running';
+            session.ecaServer.onStatusChanged('Running');
+
+            await vi.waitFor(() => expect(dispatchMock).toHaveBeenCalledOnce());
+            expect((dispatchMock.mock.calls[0] as unknown[])[1]).toMatchObject({ type: 'chat/userPrompt' });
+            log.mockRestore();
+        });
+
+        it('selecting one of its chats wakes it, then the live list replaces the cache and the chat opens', async () => {
+            const { session, wake, bridge } = setupAsleep();
+
+            ipcHandlers.get('chat-select')!({ sender: { id: 1 } }, 'c2');
+            expect(wake).toHaveBeenCalledWith('ws-a');
+            expect(session.chatState.selectedChatId).toBe('c2');
+
+            const conn = serverWithChats([{ id: 'c2', title: 'Server two' }]);
+            session.ecaServer.connection = conn;
+            session.ecaServer.status = 'Running';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+
+            expect(methodsCalled(conn)).toEqual(['chat/list', 'chat/open']);
+            // c1 is gone from the server: dropped. c2 takes the server's title.
+            expect(session.chatState.getChatListUpdate().entries.map((e) => e.id)).toEqual(['c2']);
+            expect(session.chatState.getEntry('c2')?.title).toBe('Server two');
+        });
+
+        it('rehydrates on webview/ready with no server connection, re-selecting a chat still being opened', async () => {
+            const { session, mainWindow, handler } = setupAsleep();
+            session.chatState.selectedChatId = 'c2';
+
+            await handler(trusted, { type: 'webview/ready', data: {} });
+
+            const types = serverMessagesOf(mainWindow).map((m) => m.type);
+            expect(types).toContain('server/setWorkspaceFolders');
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/selectChat', data: 'c2' });
+        });
+
+        it('loads a connection\'s chat list only once', async () => {
+            const { session, bridge } = setupWorkspace('Running');
+            const conn = serverWithChats([]);
+            session.ecaServer.connection = conn;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+            expect(methodsCalled(conn)).toEqual(['chat/list']);
+        });
+
+        it('resets running statuses when the server stops', () => {
+            const { session } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One', status: 'running' });
+
+            session.ecaServer.status = 'Stopped';
+            session.ecaServer.onStatusChanged('Stopped');
+
+            expect(session.chatState.getEntry('c1')?.status).toBe('idle');
+        });
+
+        it('settles the transcripts when the server stops mid-turn (webview + rehydration cache)', async () => {
+            const { session, mainWindow, bridge } = setupWorkspace('Running');
+            const conn = session.ecaServer.connection!;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            session.chatState.addOrUpdateEntry('c1', { title: 'One', status: 'running' });
+            const details = { type: 'fileChange', path: '/tmp/a.md', diff: '+x', linesAdded: 1, linesRemoved: 0 };
+            conn.notify('chat/contentReceived', {
+                chatId: 'c1',
+                role: 'assistant',
+                content: { type: 'toolCallRun', id: 't1', name: 'edit_file', origin: 'native', arguments: {}, manualApproval: true, details },
+            });
+            expect(lastChatListUpdate(mainWindow).entries[0]).toMatchObject({ id: 'c1', status: 'waiting-approval' });
+
+            session.ecaServer.status = 'Stopped';
+            session.ecaServer.onStatusChanged('Stopped');
+
+            const settledContents = () => serverMessagesOf(mainWindow)
+                .filter((m) => m.type === 'chat/batchContentReceived')
+                .flatMap((m) => m.data as Array<{ content: Record<string, unknown> }>)
+                .map((e) => e.content)
+                .filter((c) => c.type !== 'toolCallRun');
+            const expected = [
+                expect.objectContaining({ type: 'toolCallRejected', id: 't1', name: 'edit_file', details }),
+                { type: 'progress', state: 'finished' },
+            ];
+            await vi.waitFor(() => expect(settledContents()).toEqual(expected));
+            expect(lastChatListUpdate(mainWindow).entries[0]).toMatchObject({ id: 'c1', status: 'idle' });
+
+            // A reload replays the settled state too.
+            const replayed: Array<{ content: Record<string, unknown> }> = [];
+            session.chatState.rehydrate((type, data) => {
+                if (type === 'chat/batchContentReceived') replayed.push(...(data as typeof replayed));
+            }, []);
+            expect(replayed.map((e) => e.content).filter((c) => c.type !== 'toolCallRun')).toEqual(expected);
+        });
+    });
+
+    describe('unread chats', () => {
+        it('marks a chat unread when it finishes while the user looks at another one', () => {
+            const { session, bridge } = setupWorkspace('Running');
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            session.chatState.addOrUpdateEntry('c2', { title: 'Two' });
+            session.chatState.selectedChatId = 'c2';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+
+            conn.notify('chat/statusChanged', { chatId: 'c1', status: 'running' });
+            conn.notify('chat/statusChanged', { chatId: 'c1', status: 'idle' });
+            conn.notify('chat/statusChanged', { chatId: 'c2', status: 'running' });
+            conn.notify('chat/statusChanged', { chatId: 'c2', status: 'idle' });
+
+            expect(session.chatState.isUnread('c1')).toBe(true);
+            expect(session.chatState.isUnread('c2')).toBe(false);
+
+            ipcHandlers.get('chat-select')!({ sender: { id: 1 } }, 'c1');
+            expect(session.chatState.isUnread('c1')).toBe(false);
+            warn.mockRestore();
+        });
+    });
+
+    describe('notification events', () => {
+        const approvalCall = (chatId: string, id: string, extra: Record<string, unknown> = {}) => ({
+            chatId,
+            role: 'assistant',
+            content: { type: 'toolCallRun', id, name: 'shell_command', origin: 'native', arguments: {}, manualApproval: true, ...extra },
+        });
+
+        it('announces the first tool call waiting for approval in a chat', () => {
+            const { session, sessionManager, bridge } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            session.chatState.addOrUpdateEntry('c2', { title: 'Two' });
+            session.chatState.selectedChatId = 'c2';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+            const approvals = vi.fn();
+            sessionManager.on('approval-needed', approvals);
+
+            conn.notify('chat/contentReceived', approvalCall('c1', 't1', { summary: 'Run npm test' }));
+            conn.notify('chat/contentReceived', approvalCall('c1', 't2')); // same chat, still waiting
+            conn.notify('chat/contentReceived', approvalCall('c2', 't3'));
+
+            expect(approvals.mock.calls.map(([e]) => e)).toEqual([
+                { sessionId: 'ws-a', chatId: 'c1', viewing: false, detail: 'Run npm test' },
+                // c2 is the selected chat of the active workspace.
+                { sessionId: 'ws-a', chatId: 'c2', viewing: true, detail: 'shell_command' },
+            ]);
+        });
+
+        it('tells a crash (Running → Failed) from a failed start', () => {
+            const { session, sessionManager } = setupWorkspace('Starting');
+            const crashes = vi.fn();
+            sessionManager.on('server-crashed', crashes);
+
+            session.ecaServer.onStatusChanged('Starting');
+            session.ecaServer.onStatusChanged('Failed');
+            expect(crashes).not.toHaveBeenCalled();
+
+            session.ecaServer.onStatusChanged('Starting');
+            session.ecaServer.onStatusChanged('Running');
+            (session.ecaServer as { lastError?: string }).lastError = 'ECA server stopped unexpectedly (exit code 1)';
+            session.ecaServer.onStatusChanged('Failed');
+            expect(crashes).toHaveBeenCalledWith({ sessionId: 'ws-a', error: 'ECA server stopped unexpectedly (exit code 1)' });
+        });
+    });
+
+    describe('deleting with undo', () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        function setupTwoChats() {
+            const ctx = setupWorkspace('Running');
+            ctx.session.chatState.addOrUpdateEntry('c1', { title: 'One', updatedAt: 100 });
+            ctx.session.chatState.addOrUpdateEntry('c2', { title: 'Two', updatedAt: 200 });
+            ctx.session.chatState.selectedChatId = 'c2';
+            ctx.session.chatState.cachePayload('c1', { chatId: 'c1' });
+            ctx.session.chatState.cachePayload('c2', { chatId: 'c2' });
+            return ctx;
+        }
+
+        it('hides the chat at once, shows its neighbour, and deletes it when the window elapses', async () => {
+            vi.useFakeTimers();
+            const { session } = setupTwoChats();
+            const conn = session.ecaServer.connection!;
+
+            ipcHandlers.get('chat-delete')!({ sender: { id: 1 } }, { chatId: 'c2', delayMs: 5000 });
+
+            expect(session.chatState.getChatListUpdate().entries.map((e) => e.id)).toEqual(['c1']);
+            expect(session.chatState.selectedChatId).toBe('c1');
+            expect(methodsCalled(conn)).not.toContain('chat/delete');
+
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(conn.sendRequest).toHaveBeenCalledWith(expect.objectContaining({ method: 'chat/delete' }), { chatId: 'c2' });
+        });
+
+        it('cancel-delete brings the chat back and never tells the server', async () => {
+            vi.useFakeTimers();
+            const { session } = setupTwoChats();
+            const conn = session.ecaServer.connection!;
+
+            ipcHandlers.get('chat-delete')!({ sender: { id: 1 } }, { chatId: 'c1', delayMs: 5000 });
+            ipcHandlers.get('chat-cancel-delete')!({ sender: { id: 1 } }, { chatId: 'c1' });
+            await vi.advanceTimersByTimeAsync(6000);
+
+            expect(session.chatState.getChatListUpdate().entries.map((e) => e.id)).toEqual(['c2', 'c1']);
+            expect(methodsCalled(conn)).not.toContain('chat/delete');
+        });
+
+        it('remembers a delete made while asleep and applies it when the workspace wakes', async () => {
+            const { session, meta, bridge } = setupWorkspace('Stopped');
+            session.chatState.addCachedEntries([
+                { id: 'c1', title: 'One', updatedAt: 200 },
+                { id: 'c2', title: 'Two', updatedAt: 100 },
+            ]);
+
+            ipcHandlers.get('chat-delete')!({ sender: { id: 1 } }, 'c1');
+            expect(meta.get('c1')).toEqual({ pendingDelete: true });
+            expect(session.chatState.getChatListUpdate().entries.map((e) => e.id)).toEqual(['c2']);
+
+            const conn = serverWithChats([{ id: 'c1', title: 'One' }, { id: 'c2', title: 'Two' }]);
+            session.ecaServer.connection = conn;
+            session.ecaServer.status = 'Running';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+
+            await vi.waitFor(() => expect(methodsCalled(conn)).toContain('chat/delete'));
+            await vi.waitFor(() => expect(session.chatState.hasEntry('c1')).toBe(false));
+            expect(meta.get('c1')).toEqual({});
+        });
+
+        it('an immediate delete replaces one still in its undo window (sent once)', async () => {
+            vi.useFakeTimers();
+            const { session } = setupTwoChats();
+            const conn = session.ecaServer.connection!;
+
+            ipcHandlers.get('chat-delete')!(trusted, { chatId: 'c1', delayMs: 5000 });
+            ipcHandlers.get('chat-delete')!(trusted, 'c1');
+            await vi.advanceTimersByTimeAsync(6000);
+
+            expect(methodsCalled(conn).filter((m) => m === 'chat/delete')).toHaveLength(1);
+        });
+
+        it('ignores sidebar chat IPC from an untrusted sender', () => {
+            const { session } = setupTwoChats();
+            const conn = session.ecaServer.connection!;
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+            ipcHandlers.get('chat-delete')!({ sender: { id: 99 } }, 'c1');
+            ipcHandlers.get('chat-rename')!({ sender: { id: 99 } }, { chatId: 'c1', title: 'Hijacked' });
+
+            expect(methodsCalled(conn)).toEqual([]);
+            expect(session.chatState.getEntry('c1')?.title).toBe('One');
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('untrusted sender'), 99);
+            warn.mockRestore();
+        });
+    });
+
+    describe('renaming', () => {
+        it('renames through chat/update when the server runs', async () => {
+            const { session, meta } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'Old' });
+            const conn = session.ecaServer.connection!;
+
+            ipcHandlers.get('chat-rename')!({ sender: { id: 1 } }, { chatId: 'c1', title: '  New   name ' });
+
+            expect(session.chatState.getEntry('c1')?.title).toBe('New name');
+            await vi.waitFor(() => expect(conn.sendRequest).toHaveBeenCalledWith(
+                expect.objectContaining({ method: 'chat/update' }), { chatId: 'c1', title: 'New name' },
+            ));
+            expect(meta.get('c1')).toEqual({});
+        });
+
+        it('keeps a rename made while asleep and sends it when the workspace wakes', async () => {
+            const { session, meta, bridge, mainWindow } = setupWorkspace('Stopped');
+            session.chatState.addCachedEntries([{ id: 'c1', title: 'Old', updatedAt: 1 }]);
+
+            ipcHandlers.get('chat-rename')!({ sender: { id: 1 } }, { chatId: 'c1', title: 'Renamed' });
+            expect(meta.get('c1')).toEqual({ pendingTitle: 'Renamed' });
+            expect(lastChatListUpdate(mainWindow).entries[0]).toMatchObject({ id: 'c1', title: 'Renamed' });
+
+            const conn = serverWithChats([{ id: 'c1', title: 'Old' }]);
+            session.ecaServer.connection = conn;
+            session.ecaServer.status = 'Running';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+
+            await vi.waitFor(() => expect(conn.sendRequest).toHaveBeenCalledWith(
+                expect.objectContaining({ method: 'chat/update' }), { chatId: 'c1', title: 'Renamed' },
+            ));
+            await vi.waitFor(() => expect(meta.get('c1')).toEqual({}));
+            expect(session.chatState.getEntry('c1')?.title).toBe('Renamed');
+        });
+
+        it('ignores blank titles', () => {
+            const { session } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'Keep' });
+            ipcHandlers.get('chat-rename')!({ sender: { id: 1 } }, { chatId: 'c1', title: '   ' });
+            expect(session.chatState.getEntry('c1')?.title).toBe('Keep');
+        });
+
+        it('renames right away while the server is still initializing', async () => {
+            const { session, meta } = setupWorkspace('Initializing');
+            session.chatState.addOrUpdateEntry('c1', { title: 'Old' });
+            const conn = session.ecaServer.connection!;
+
+            ipcHandlers.get('chat-rename')!(trusted, { chatId: 'c1', title: 'New' });
+
+            await vi.waitFor(() => expect(conn.sendRequest).toHaveBeenCalledWith(
+                expect.objectContaining({ method: 'chat/update' }), { chatId: 'c1', title: 'New' },
+            ));
+            expect(meta.get('c1')).toEqual({});
+        });
+    });
+
+    describe('pins and archive', () => {
+        it('overlays pinned / archived and the workspace id on chat-list updates', () => {
+            const { session, mainWindow } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            session.chatState.addOrUpdateEntry('c2', { title: 'Two' });
+
+            ipcHandlers.get('chat-set-pinned')!({ sender: { id: 1 } }, { chatId: 'c1', pinned: true });
+            ipcHandlers.get('chat-set-archived')!({ sender: { id: 1 } }, { chatId: 'c2', archived: true });
+
+            const update = lastChatListUpdate(mainWindow);
+            const byId = Object.fromEntries(update.entries.map((e) => [e.id, e]));
+            expect(byId.c1).toMatchObject({ pinned: true, workspaceId: 'ws-a' });
+            expect(byId.c2).toMatchObject({ archived: true, workspaceId: 'ws-a' });
+            expect(update.activeWorkspaceId).toBe('ws-a');
+        });
+    });
+
+    function setupTwoWorkspaces(statusA = 'Stopped', statusB = 'Running', ids = ['ws-a', 'ws-b']) {
+        const a = makeRealSession(ids[0], statusA);
+        const b = makeRealSession(ids[1], statusB);
+        const sessionManager = makeFakeSessionManager([a, b]);
+        const mainWindow = makeFakeMainWindow(1);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const bridge = createBridge(mainWindow as any, sessionManager as any, { chatMeta: makeMetaStore() as any });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        bridge.attachSession(a as any);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        bridge.attachSession(b as any);
+        const wake = vi.fn();
+        sessionManager.on('wake-requested', wake);
+        return { a, b, sessionManager, mainWindow, bridge, wake, handler: ipcHandlers.get('webview-message')! };
+    }
+
+    describe('switching workspaces', () => {
+        it('replays a queued prompt into the workspace it was sent to, even after switching away', async () => {
+            const { a, b, sessionManager, handler } = setupTwoWorkspaces();
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+            sessionManager.activeSessionId = a.id;
+            // First prompt of a new chat in the sleeping workspace: its id
+            // is unknown to every session.
+            await handler(trusted, { type: 'chat/userPrompt', data: { chatId: 'brand-new', prompt: 'hi' } });
+            sessionManager.activeSessionId = b.id;
+
+            a.ecaServer.connection = serverWithChats([]);
+            a.ecaServer.status = 'Running';
+            a.ecaServer.onStatusChanged('Running');
+
+            await vi.waitFor(() => expect(dispatchMock).toHaveBeenCalledOnce());
+            const ctx = (dispatchMock.mock.calls[0] as unknown[])[0] as { chatState: unknown };
+            expect(ctx.chatState).toBe(a.chatState);
+            log.mockRestore();
+        });
+
+        it('a chat opened by a background workspace never pulls the user back to it', () => {
+            const { a, b, sessionManager, mainWindow, bridge } = setupTwoWorkspaces('Running', 'Running');
+            sessionManager.activeSessionId = b.id;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(a as any);
+
+            a.ecaServer.connection!.notify('chat/opened', { chatId: 'n1', title: 'New one' });
+
+            expect(sessionManager.activeSessionId).toBe(b.id);
+            expect(a.chatState.selectedChatId).toBe('n1'); // its own selection, for later
+            expect(lastChatListUpdate(mainWindow).activeWorkspaceId).toBe(b.id);
+        });
+
+        it('does not open a chat picked while its workspace slept once the user moved elsewhere', async () => {
+            const { a, b, sessionManager, bridge, wake } = setupTwoWorkspaces();
+            a.chatState.addCachedEntries([{ id: 'x', title: 'X', updatedAt: 1 }]);
+
+            ipcHandlers.get('chat-select')!(trusted, 'x');
+            expect(wake).toHaveBeenCalledWith(a.id);
+            sessionManager.activeSessionId = b.id;
+
+            const conn = serverWithChats([{ id: 'x', title: 'X' }]);
+            a.ecaServer.connection = conn;
+            a.ecaServer.status = 'Running';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(a as any);
+
+            expect(methodsCalled(conn)).toEqual(['chat/list']);
+            expect(sessionManager.activeSessionId).toBe(b.id);
+        });
+
+        it('only shows the active workspace\'s background jobs, and forgets them when its server stops', () => {
+            const { a, b, sessionManager, mainWindow, bridge } = setupTwoWorkspaces('Running', 'Running', ['ws-jobs-a', 'ws-jobs-b']);
+            sessionManager.activeSessionId = a.id;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(a as any);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(b as any);
+            const jobsSent = () => serverMessagesOf(mainWindow).filter((m) => m.type === 'jobs/updated');
+
+            b.ecaServer.connection!.notify('jobs/updated', { jobs: [{ id: 'j1', status: 'running' }] });
+            expect(jobsSent()).toEqual([]);
+            expect(bridge.hasRunningJobs(b.id)).toBe(true);
+            expect(bridge.hasRunningJobs(a.id)).toBe(false);
+
+            a.ecaServer.connection!.notify('jobs/updated', { jobs: [{ id: 'j2', status: 'running' }] });
+            expect(jobsSent()).toHaveLength(1);
+
+            b.ecaServer.status = 'Stopped';
+            b.ecaServer.onStatusChanged('Stopped');
+            expect(bridge.hasRunningJobs(b.id)).toBe(false);
+            dropSessionCaches(a.id);
+        });
+    });
+
+    describe('waking on demand', () => {
+        it('a prompt to a failed workspace with no restart pending wakes it', async () => {
+            const { wake, handler } = setupWorkspace('Failed');
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+            await handler(trusted, { type: 'chat/userPrompt', data: { chatId: 'c1', prompt: 'hi' } });
+
+            expect(wake).toHaveBeenCalledWith('ws-a');
+            expect(dispatchMock).not.toHaveBeenCalled();
+            log.mockRestore();
+        });
+
+        it('holds a message for a workspace being put to sleep, and asks to wake it again', async () => {
+            const { session, wake, handler } = setupWorkspace('Running');
+            (session.ecaServer as { isStopping?: boolean }).isStopping = true;
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+            await handler(trusted, { type: 'chat/userPrompt', data: { chatId: 'c1', prompt: 'hi' } });
+
+            expect(dispatchMock).not.toHaveBeenCalled();
+            expect(wake).toHaveBeenCalledWith('ws-a');
+            log.mockRestore();
+        });
+
+        it('dropQueuedMessages keeps only picker changes', async () => {
+            const { session, bridge, handler } = setupWorkspace('Stopped');
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+            await handler(trusted, { type: 'chat/selectedModelChanged', data: { chatId: 'c1', model: 'm' } });
+            await handler(trusted, { type: 'chat/userPrompt', data: { chatId: 'c1', prompt: 'old' } });
+
+            bridge.dropQueuedMessages(session.id);
+            session.ecaServer.connection = serverWithChats([]);
+            session.ecaServer.status = 'Running';
+            session.ecaServer.onStatusChanged('Running');
+
+            await vi.waitFor(() => expect(dispatchMock).toHaveBeenCalledOnce());
+            expect((dispatchMock.mock.calls[0] as unknown[])[1]).toMatchObject({ type: 'chat/selectedModelChanged' });
+            log.mockRestore();
+        });
+    });
+
+    describe('subagent approvals', () => {
+        it('count for the parent chat: its badge, one notification, settled when the server stops', async () => {
+            const { session, sessionManager, mainWindow, bridge } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+            const approvals = vi.fn();
+            sessionManager.on('approval-needed', approvals);
+            const subagentCall = (id: string) => ({
+                chatId: 'sub-1',
+                parentChatId: 'c1',
+                role: 'assistant',
+                content: { type: 'toolCallRun', id, name: 'shell_command', origin: 'native', arguments: {}, manualApproval: true },
+            });
+
+            conn.notify('chat/contentReceived', subagentCall('t1'));
+            conn.notify('chat/contentReceived', subagentCall('t2'));
+
+            expect(approvals).toHaveBeenCalledOnce();
+            expect(approvals.mock.calls[0][0]).toMatchObject({ sessionId: 'ws-a', chatId: 'c1' });
+            expect(lastChatListUpdate(mainWindow).entries[0]).toMatchObject({ id: 'c1', status: 'waiting-approval' });
+
+            session.ecaServer.status = 'Stopped';
+            session.ecaServer.onStatusChanged('Stopped');
+
+            const rejected = () => serverMessagesOf(mainWindow)
+                .filter((m) => m.type === 'chat/batchContentReceived')
+                .flatMap((m) => m.data as Array<{ chatId: string; parentChatId?: string; content: { type: string; id?: string } }>)
+                .filter((e) => e.content.type === 'toolCallRejected');
+            await vi.waitFor(() => expect(rejected()).toHaveLength(2));
+            expect(rejected()[0]).toMatchObject({ chatId: 'sub-1', parentChatId: 'c1', content: { id: 't1' } });
+            expect(lastChatListUpdate(mainWindow).entries[0]).toMatchObject({ id: 'c1', status: 'idle' });
+        });
+    });
+
+    describe('chats changed by other clients', () => {
+        it('after the server stops, its next chat list drops chats deleted elsewhere and takes new titles', async () => {
+            const { session, bridge } = setupWorkspace('Running');
+            session.ecaServer.connection = serverWithChats([{ id: 'c1', title: 'One' }, { id: 'c2', title: 'Two' }]);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+            expect(session.chatState.hasEntry('c2')).toBe(true);
+
+            session.ecaServer.status = 'Stopped';
+            session.ecaServer.onStatusChanged('Stopped');
+            // Meanwhile another ECA client deleted c2 and renamed c1.
+            session.ecaServer.connection = serverWithChats([{ id: 'c1', title: 'One, renamed' }]);
+            session.ecaServer.status = 'Running';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+
+            expect(session.chatState.getChatListUpdate().entries.map((e) => e.id)).toEqual(['c1']);
+            expect(session.chatState.getEntry('c1')?.title).toBe('One, renamed');
+        });
+
+        it('when waking, forgets cached chats the server no longer has — saying so for the one on screen', async () => {
+            const { session, sessionManager, mainWindow, bridge, meta } = setupWorkspace('Stopped');
+            session.chatState.addCachedEntries([
+                { id: 'c1', title: 'Kept', updatedAt: 300 },
+                { id: 'c2', title: 'Deleted elsewhere', updatedAt: 200 },
+                { id: 'c3', title: 'Also gone', updatedAt: 100 },
+            ]);
+            session.chatState.selectedChatId = 'c2';
+            meta.update('c3', { pinned: true });
+            const missing = vi.fn();
+            sessionManager.on('chat-missing', missing);
+
+            const conn = serverWithChats([{ id: 'c1', title: 'Kept' }]);
+            session.ecaServer.connection = conn;
+            session.ecaServer.status = 'Running';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+
+            expect(session.chatState.getChatListUpdate().entries.map((e) => e.id)).toEqual(['c1']);
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/deleted', data: 'c2' });
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/deleted', data: 'c3' });
+            expect(meta.get('c3')).toEqual({});
+            expect(missing).toHaveBeenCalledOnce();
+            expect(missing).toHaveBeenCalledWith({ sessionId: 'ws-a', chatId: 'c2', title: 'Deleted elsewhere' });
+            // Its neighbour takes over (and gets opened).
+            expect(session.chatState.selectedChatId).toBe('c1');
+            await vi.waitFor(() => expect(methodsCalled(conn)).toContain('chat/open'));
+        });
+
+        it('forgets a chat the server no longer knows when opening it, and says so', async () => {
+            const { session, sessionManager, mainWindow, meta } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One', updatedAt: 1 });
+            session.chatState.addOrUpdateEntry('c2', { title: 'Gone', updatedAt: 2 });
+            meta.update('c2', { pinned: true });
+            const conn = session.ecaServer.connection!;
+            conn.sendRequest.mockImplementation((async (_type: unknown, params: { chatId?: string }) =>
+                ({ found: params?.chatId !== 'c2' })) as never);
+            const missing = vi.fn();
+            sessionManager.on('chat-missing', missing);
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+            ipcHandlers.get('chat-select')!(trusted, 'c2');
+
+            await vi.waitFor(() => expect(missing).toHaveBeenCalledWith({ sessionId: 'ws-a', chatId: 'c2', title: 'Gone' }));
+            expect(session.chatState.hasEntry('c2')).toBe(false);
+            expect(meta.get('c2')).toEqual({});
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/deleted', data: 'c2' });
+            expect(session.chatState.selectedChatId).toBe('c1');
+            warn.mockRestore();
         });
     });
 });

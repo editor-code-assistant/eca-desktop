@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- Workspaces that stay: the sidebar keeps your workspaces across
+  restarts, and each one only runs its ECA server when needed. A
+  sleeping workspace still lists its chats; opening one wakes it up.
+  Idle background workspaces go to sleep after 30 minutes and at most 3
+  stay awake (both configurable in Settings › General, or off). Each
+  workspace shows its state — starting (with download and init
+  progress), running, sleeping, or failed with the reason and Retry /
+  Open config / Logs — and has a menu to wake, sleep, restart, reveal,
+  copy its path, move it up or down, or remove it. ECA reopens the last
+  chat on launch. A workspace running background jobs (say, a dev
+  server the agent started) doesn't fall asleep, and when one wakes,
+  chats deleted from another ECA client meanwhile leave its list (with
+  a notice if you were opening one).
+- Chats in the sidebar can be pinned, archived, renamed in place
+  (double-click, F2 or the chat's title; saved on the server) and
+  deleted with an undo toast (or a confirmation, see Settings). Chats
+  show when they're running or waiting for an approval, get an unread
+  dot when they finish while you look elsewhere, and show how long ago
+  they were used. The collapsed sidebar becomes a rail of workspace
+  avatars with their status.
+- New chat screen: "New chat in ‹workspace›" with a workspace picker,
+  prompt suggestions, the workspace's latest chats to continue and a
+  search over all of them, plus a getting-started checklist.
+- Chat top bar: the workspace and chat title (click to rename), status,
+  usage, MCP servers, find, timeline and the chat menu (pin, export,
+  clear, archive, delete).
+- Composer: labelled Agent, Model (searchable, grouped by provider) and
+  Effort pickers, and an "Ask first ⇄ Auto-approve" pill for the chat.
+  It grows with long prompts up to 40% of the window, then scrolls.
+  Messages typed while the workspace sleeps or starts are queued and
+  sent once it's ready.
+- Tool approvals get a full-width card showing the diff or command:
+  Enter approves, Shift+Enter approves and remembers, Esc rejects, and
+  "Approve all in this chat" trusts the rest of the chat.
+- Command palette (Ctrl/⌘+K): search the chats of every workspace
+  (sleeping and archived ones too), workspaces, recent folders and
+  actions. Typing a workspace name and a space searches only its chats;
+  ">" lists actions.
+- Find in chat (Ctrl/⌘+F) with a match count and next / previous (#8),
+  a keyboard shortcuts sheet (Ctrl/⌘+/), and Ctrl/⌘+O to add a
+  workspace.
+- Unified, searchable Settings (Ctrl/⌘+,): General, Appearance,
+  Keyboard shortcuts, Models & providers, MCP servers, Workspaces,
+  Server, Background jobs, Logs, Config file and About.
+- First-run setup: downloads the ECA server with progress (or points at
+  your own binary), connects a model — API keys found in your
+  environment, logins, API keys, device-code and browser flows, run by a
+  short-lived setup server that starts no MCP server nor hook — then
+  picks a theme and opens a first workspace, suggesting git repositories
+  found in your code folders. Replay it from Help › Replay Onboarding…
+  or Settings › About. Existing users (with a workspace or a recent
+  folder) never see it.
+- Notifications: a toast when a chat finishes in the background, needs
+  your approval, or when a workspace's server crashes (with Restart /
+  View logs); OS notifications instead while ECA is in the background.
+  Each can be turned off in Settings › General.
+- Appearance: a System theme that follows the OS, an accent color,
+  interface and code fonts, chat width (Comfortable / Wide / Full) and
+  a compact sidebar. Your own themes are JSON files in
+  `~/.config/eca-desktop/themes` (colors, fonts and CSS variables over
+  the Dark or Light base), listed in Settings › Appearance, applied live
+  when you save them, and importable from there (#24). Keys a theme
+  can't use are ignored and listed there; the rest still applies. The
+  window honors the OS "reduce motion" setting.
+- The `ECA_DESKTOP_DATA_DIR` env var keeps the app's data (preferences,
+  workspaces, managed server) in another folder than `~/.eca-desktop`.
 - Show how fast the model generated each turn under its answer, e.g.
   `412 output tokens · 87 tok/s`: its output tokens over the time its
   responses took, so short ones like tool calls barely sway it. Once
@@ -15,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (ECA 0.175.1+), via eca-webview bump.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
-  prompt, Preferences, login dialogs) and Copy Link on web links.
+  prompt, Settings, login dialogs) and Copy Link on web links.
   Right-clicking used to do nothing, leaving only the keyboard or the
   Edit menu to copy.
 - Show what each turn used under its answer, e.g.
@@ -64,6 +130,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SHA-256 verification or force the cached-binary fallback.
 
 ### Changed
+- "Sessions" are now workspaces, and the full-window welcome screen
+  gave way to an empty state next to the sidebar, which always stays
+  visible: open a folder, drop one, or pick a recent one.
+- The separate Preferences window is gone: theme, server binary and
+  shell environment live in the in-app Settings (Ctrl/⌘+,), which no
+  longer needs a running server for app preferences.
+- Ctrl/⌘+W no longer deletes the current chat (#9): deleting goes
+  through the chat menu, with undo or a confirmation.
+- Ctrl+Tab and Ctrl/⌘+1–9 follow the order chats appear in the
+  sidebar; Toggle Sidebar (Ctrl/⌘+B) opens a drawer on narrow windows.
+  "Toggle Inner Sidebar" and "Open Settings Page" are gone from the menu.
+- A stopped workspace server no longer clears the chats in the window:
+  sleeping workspaces keep their transcripts, via eca-webview bump.
 - Windows releases ship the portable exe instead of the NSIS installer
   previously attached to releases; existing NSIS installs no longer
   receive updates, switch to the portable `.exe`.
@@ -75,6 +154,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifies the macOS code signature before a release can go out.
 
 ### Fixed
+- The active chat no longer jumps back to the welcome screen (#22): the
+  welcome takeover is gone and workspaces stay in the sidebar.
+- Long prompts no longer push the chat out of the window (#10, #19).
+- Approval prompts use the chat's full width and show what will change
+  (#23).
+- When a server stops or crashes mid-turn, its pending approvals are
+  rejected and running turns end, instead of spinning forever.
+- Chats started with a command (e.g. `/costs`) no longer stay "running"
+  in the sidebar, and chats without a known date no longer claim they
+  were updated "now".
+- With several workspaces open, the background jobs of one showed up in
+  another's chat; the jobs indicator now follows the open workspace.
+- A corrupt preferences or workspaces file was silently replaced by
+  defaults on the next save; it's now kept aside as
+  `<file>.corrupt-<time>`, and settings read from disk are validated like
+  the ones changed in the app.
+- Quitting again while ECA was shutting down (e.g. a second Ctrl/⌘+Q)
+  skipped stopping the ECA servers, which could leave them running.
 - Provider login failures were invisible: a failed `providers/*` request
   left Settings → Providers spinning for 30 s, then silently gave up. The
   server's reason (e.g. it can't listen for the OAuth callback because the

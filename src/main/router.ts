@@ -69,7 +69,10 @@ const routes: Record<string, RouteHandler> = {
     // ── Chat Requests ──
 
     'chat/userPrompt': async (ctx, data) => {
-        const isNewChat = !data.chatId;
+        // The webview mints the id of a new chat up front, so "new" means
+        // "not known yet" — checked before the request, since the server
+        // may announce the chat (chat/opened) before answering.
+        const isNewChat = !data.chatId || !ctx.chatState.hasEntry(data.chatId as string);
         const promptText = (data.prompt as string) || '';
         const result = await ctx.conn.sendRequest(rpcTypes.chatPrompt, {
             chatId: data.chatId,
@@ -89,7 +92,20 @@ const routes: Record<string, RouteHandler> = {
             const title = promptText.length > 50
                 ? promptText.substring(0, 50) + '…'
                 : (promptText || 'New Chat');
-            ctx.chatState.addOrUpdateEntry(result.chatId, { title, status: 'generating' });
+            const announced = ctx.chatState.getEntry(result.chatId);
+            if (announced) {
+                // The server already announced the chat (chat/opened, then
+                // usually its status — e.g. `idle` right away for a local
+                // command): keep that status, only name it if still unnamed.
+                if (!announced.title || announced.title === 'New Chat') {
+                    ctx.chatState.setTitle(result.chatId, title);
+                }
+            } else {
+                // Only a prompt the server is answering streams; commands
+                // handled on the spot come back `idle`.
+                const streaming = !result.status || result.status === 'prompting';
+                ctx.chatState.addOrUpdateEntry(result.chatId, { title, status: streaming ? 'generating' : 'idle' });
+            }
         }
         if (result.chatId) {
             ctx.chatState.selectedChatId = result.chatId;
@@ -394,23 +410,32 @@ const routes: Record<string, RouteHandler> = {
         }
     },
 
+};
+
+// Messages that need no ECA server at all — the global config file
+// (Settings › Config file): served even without a workspace, and never
+// worth waking a sleeping one for.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type LocalRouteHandler = (sendToRenderer: SendFn, data: Record<string, any>) => void;
+
+const localRoutes: Record<string, LocalRouteHandler> = {
     'editor/openGlobalConfig': () => {
         editorActions.openGlobalConfig();
     },
 
-    'editor/readGlobalConfig': (ctx, data) => {
+    'editor/readGlobalConfig': (sendToRenderer, data) => {
         const result = editorActions.readGlobalConfig();
-        ctx.sendToRenderer('editor/readGlobalConfig', {
+        sendToRenderer('editor/readGlobalConfig', {
             ...result,
             requestId: data.requestId,
         });
     },
 
-    'editor/writeGlobalConfig': (ctx, data) => {
+    'editor/writeGlobalConfig': (sendToRenderer, data) => {
         const result = editorActions.writeGlobalConfig({
             contents: (data.contents as string) ?? '',
         });
-        ctx.sendToRenderer('editor/writeGlobalConfig', {
+        sendToRenderer('editor/writeGlobalConfig', {
             ...result,
             requestId: data.requestId,
         });
@@ -418,6 +443,14 @@ const routes: Record<string, RouteHandler> = {
 };
 
 // ── Public API ──
+
+/** Handles a server-independent message; false when it isn't one. */
+export function dispatchLocal(sendToRenderer: SendFn, message: IpcMessage): boolean {
+    const handler = localRoutes[message.type];
+    if (!handler) return false;
+    handler(sendToRenderer, message.data || {});
+    return true;
+}
 
 /**
  * Dispatches an IPC message to the appropriate handler.

@@ -171,9 +171,9 @@ export function showInputDialog(
             if (!win.isDestroyed()) win.show();
         });
 
-        // Same static-HTML pattern as the preferences window: the file
-        // lives in src/renderer next to its esbuild-bundled JS, valid in
-        // both dev and packaged builds.
+        // Same static-HTML pattern as the main window: the file lives in
+        // src/renderer next to its esbuild-bundled JS, valid in both dev
+        // and packaged builds.
         win.loadFile(path.join(__dirname, '../src/renderer/input-dialog.html'))
             .catch((err) => {
                 console.error('[InputDialog] Failed to load dialog page:', err);

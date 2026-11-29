@@ -8,6 +8,11 @@ import type { ChatEntry, ChatOpenedParams, ChatContentReceivedParams, ChatSummar
 /** Sentinel ID for the placeholder "New Chat" sidebar entry before a prompt is sent. */
 export const PENDING_CHAT_ID = '__pending_new_chat__';
 
+/** A chat status meaning the server is working on it. */
+export function isBusyStatus(status: string | undefined): boolean {
+    return status === 'running' || status === 'generating' || status === 'stopping';
+}
+
 /**
  * Manages chat list state for the sidebar and caches chat payloads
  * and content events so the renderer can be rehydrated after reload.
@@ -17,18 +22,31 @@ export class ChatState {
     private payloads = new Map<string, ChatOpenedParams>();
     private contentEvents = new Map<string, ChatContentReceivedParams[]>();
     private subagentChatIds = new Set<string>();
+    /** Subagent chat → the chat that started it (`parentChatId`). */
+    private subagentParents = new Map<string, string>();
     /**
-     * Tool calls awaiting manual user approval, keyed by chatId.
-     * Populated from `toolCallRun` content events (with manualApproval=true)
-     * and cleared when the tool transitions to running / rejected / called.
-     * Drives the sidebar's orange "waiting-approval" badge (see
-     * `getChatListUpdate` override + sidebar.css .waiting-approval).
+     * Tool calls awaiting manual user approval, keyed by the top-level
+     * chat they block (a subagent's calls count for the chat that started
+     * it): toolCallId → id of the chat the call belongs to. Populated from
+     * `toolCallRun` content events (with manualApproval=true) and cleared
+     * when the tool transitions to running / rejected / called. Drives the
+     * sidebar's "waiting-approval" status (see `getChatListUpdate`).
      */
-    private pendingApprovals = new Map<string, Set<string>>();
+    private pendingApprovals = new Map<string, Map<string, string>>();
+    /** Chats that finished while the user was looking elsewhere. */
+    private unread = new Set<string>();
+    /** Chats hidden from the sidebar while their deletion is pending (undo window). */
+    private hidden = new Set<string>();
+    /**
+     * Entries seeded from the on-disk chat cache while the workspace was
+     * asleep. The live server list is authoritative for them: it replaces
+     * their fields and drops the ones the server no longer knows.
+     */
+    private cachedIds = new Set<string>();
     private _selectedChatId: string | null = null;
     private workspaceFolderName: string;
 
-    constructor(workspaceFolders: WorkspaceFolder[]) {
+    constructor(workspaceFolders: WorkspaceFolder[], private workspaceId?: string) {
         this.workspaceFolderName = workspaceFolders[0]?.name || path.basename(process.cwd());
     }
 
@@ -49,14 +67,19 @@ export class ChatState {
      * in theory reach us before the chat/opened that tells us it's a
      * subagent.
      */
-    markAsSubagent(chatId: string): void {
+    markAsSubagent(chatId: string, parentChatId?: string): void {
         this.subagentChatIds.add(chatId);
+        if (parentChatId && parentChatId !== chatId) this.subagentParents.set(chatId, parentChatId);
         if (this.entries.has(chatId)) {
             this.entries.delete(chatId);
         }
-        // Subagent chats never surface in the sidebar — drop any pending
-        // approvals we may have tracked so the map doesn't leak.
+        // Approvals tracked before we knew it's a subagent: they belong to
+        // the chat that started it.
+        const tracked = this.pendingApprovals.get(chatId);
         this.pendingApprovals.delete(chatId);
+        for (const [toolCallId, origin] of tracked ?? []) {
+            this.markToolCallWaitingApproval(origin, toolCallId);
+        }
         if (this._selectedChatId === chatId) {
             this._selectedChatId = null;
         }
@@ -65,6 +88,22 @@ export class ChatState {
     /** Returns true if this chat belongs to a subagent. */
     isSubagent(chatId: string): boolean {
         return this.subagentChatIds.has(chatId);
+    }
+
+    /**
+     * The top-level chat a chat belongs to: itself, or for a subagent's
+     * chat the chat that (transitively) started it. Subagents ask for
+     * approvals on behalf of that chat.
+     */
+    ownerOf(chatId: string): string {
+        let id = chatId;
+        // Bounded walk: a malformed parent cycle can't hang us.
+        for (let depth = 0; depth < 16; depth++) {
+            const parent = this.subagentParents.get(id);
+            if (!parent) break;
+            id = parent;
+        }
+        return id;
     }
 
     // ── Entry management ──
@@ -115,9 +154,16 @@ export class ChatState {
         for (let i = summaries.length - 1; i >= 0; i--) {
             const summary = summaries[i];
             if (this.subagentChatIds.has(summary.id)) continue;
-            const existing = this.entries.get(summary.id);
+            // An entry seeded from the cache is stale by definition — the
+            // live server summary replaces it wholesale.
+            const fromCache = this.cachedIds.delete(summary.id);
+            const existing = fromCache ? undefined : this.entries.get(summary.id);
             // If there's already a richer entry (e.g. live generating chat),
             // keep its status/title unless we have nothing yet.
+            const messageCount = summary.messageCount ?? existing?.messageCount;
+            const model = summary.model ?? existing?.model;
+            // Untouched chats may only carry a creation date.
+            const serverUpdatedAt = summary.updatedAt ?? summary.createdAt;
             this.entries.set(summary.id, {
                 id: summary.id,
                 title: existing?.title ?? summary.title ?? 'New Chat',
@@ -126,11 +172,173 @@ export class ChatState {
                 // Prefer the server's updatedAt (authoritative last-touched) so
                 // the sidebar can display a correct date even for chats that
                 // haven't been opened in this session yet.
-                ...(summary.updatedAt !== undefined || existing?.updatedAt !== undefined
-                    ? { updatedAt: summary.updatedAt ?? existing?.updatedAt }
+                ...(serverUpdatedAt !== undefined || existing?.updatedAt !== undefined
+                    ? { updatedAt: serverUpdatedAt ?? existing?.updatedAt }
                     : {}),
+                ...(messageCount !== undefined ? { messageCount } : {}),
+                ...(model !== undefined ? { model } : {}),
             });
         }
+    }
+
+    /**
+     * Seed the sidebar with chats remembered from the last time this
+     * workspace's server ran, so a sleeping workspace still lists its
+     * chats. Never overrides live entries; statuses are always idle (no
+     * server, nothing can be running).
+     */
+    addCachedEntries(chats: Array<{ id: string; title: string; updatedAt?: number; messageCount?: number; model?: string }>): void {
+        for (let i = chats.length - 1; i >= 0; i--) {
+            const chat = chats[i];
+            if (this.subagentChatIds.has(chat.id) || this.entries.has(chat.id)) continue;
+            this.entries.set(chat.id, {
+                id: chat.id,
+                title: chat.title || 'New Chat',
+                status: 'idle',
+                workspaceFolderName: this.workspaceFolderName,
+                ...(chat.updatedAt !== undefined ? { updatedAt: chat.updatedAt } : {}),
+                ...(chat.messageCount !== undefined ? { messageCount: chat.messageCount } : {}),
+                ...(chat.model !== undefined ? { model: chat.model } : {}),
+            });
+            this.cachedIds.add(chat.id);
+        }
+    }
+
+    /**
+     * After the live server list has been merged: the cache-seeded (or
+     * stale) entries it didn't confirm — chats deleted elsewhere meanwhile.
+     */
+    staleCachedIds(): string[] {
+        return Array.from(this.cachedIds);
+    }
+
+    /**
+     * After the live server list has been merged: drop cache-seeded
+     * entries the server didn't report (deleted elsewhere meanwhile).
+     * Returns the ids removed.
+     */
+    dropStaleCachedEntries(): string[] {
+        const stale = Array.from(this.cachedIds);
+        for (const id of stale) this.removeEntry(id);
+        this.cachedIds.clear();
+        return stale;
+    }
+
+    /** Chats known to this workspace, newest first, for the on-disk cache. */
+    getCacheableChats(): Array<{ id: string; title: string; updatedAt?: number; messageCount?: number; model?: string }> {
+        return Array.from(this.entries.values())
+            .reverse()
+            .filter((e) => e.id !== PENDING_CHAT_ID && !this.hidden.has(e.id))
+            .map((e) => ({
+                id: e.id,
+                title: e.title,
+                ...(e.updatedAt !== undefined ? { updatedAt: e.updatedAt } : {}),
+                ...(e.messageCount !== undefined ? { messageCount: e.messageCount } : {}),
+                ...(e.model !== undefined ? { model: e.model } : {}),
+            }));
+    }
+
+    /** True when the chat has an entry here (hidden or not). */
+    hasEntry(chatId: string): boolean {
+        return this.entries.has(chatId);
+    }
+
+    getEntry(chatId: string): ChatEntry | undefined {
+        const e = this.entries.get(chatId);
+        return e ? { ...e } : undefined;
+    }
+
+    setTitle(chatId: string, title: string): void {
+        const entry = this.entries.get(chatId);
+        if (entry) entry.title = title;
+    }
+
+    // ── Unread ──
+
+    markUnread(chatId: string): void {
+        if (this.entries.has(chatId) && chatId !== PENDING_CHAT_ID) this.unread.add(chatId);
+    }
+
+    /** Returns true if the chat was unread. */
+    clearUnread(chatId: string): boolean {
+        return this.unread.delete(chatId);
+    }
+
+    isUnread(chatId: string): boolean {
+        return this.unread.has(chatId);
+    }
+
+    // ── Pending deletion (undo window) ──
+
+    hide(chatId: string): void {
+        if (this.entries.has(chatId)) this.hidden.add(chatId);
+        if (this._selectedChatId === chatId) this._selectedChatId = null;
+    }
+
+    unhide(chatId: string): void {
+        this.hidden.delete(chatId);
+    }
+
+    isHidden(chatId: string): boolean {
+        return this.hidden.has(chatId);
+    }
+
+    /**
+     * The server went away (workspace put to sleep / stopped / crashed):
+     * nothing in this workspace can still be running or waiting for an
+     * approval. Returns what was interrupted so the caller can settle the
+     * transcripts too.
+     */
+    resetRuntimeState(): {
+        busyChatIds: string[];
+        /** `parentChatId` is set for a subagent's call (`chatId` = the subagent's chat). */
+        pendingToolCalls: Array<{ chatId: string; toolCallId: string; parentChatId?: string }>;
+    } {
+        const busyChatIds: string[] = [];
+        for (const entry of this.entries.values()) {
+            if (isBusyStatus(entry.status) || this.hasPendingApproval(entry.id)) busyChatIds.push(entry.id);
+            entry.status = 'idle';
+        }
+        const pendingToolCalls = Array.from(this.pendingApprovals.values())
+            .flatMap((calls) => Array.from(calls, ([toolCallId, chatId]) => {
+                const parentChatId = this.subagentParents.get(chatId);
+                return { chatId, toolCallId, ...(parentChatId ? { parentChatId } : {}) };
+            }));
+        this.pendingApprovals.clear();
+        return { busyChatIds, pendingToolCalls };
+    }
+
+    /**
+     * The server went away: whatever it says next about this workspace's
+     * chats is authoritative — like cache-seeded entries, current ones are
+     * replaced by its next chat list and dropped when it no longer lists
+     * them (deleted or renamed from another ECA client meanwhile).
+     */
+    markEntriesStale(): void {
+        for (const id of this.entries.keys()) {
+            if (id !== PENDING_CHAT_ID) this.cachedIds.add(id);
+        }
+    }
+
+    /** The latest cached content of a tool call (e.g. its `toolCallRun`), if any. */
+    findToolCallContent(chatId: string, toolCallId: string): Record<string, unknown> | undefined {
+        const events = this.contentEvents.get(chatId) ?? [];
+        for (let i = events.length - 1; i >= 0; i--) {
+            const content = events[i].content as Record<string, unknown> | undefined;
+            if (content && content.id === toolCallId && typeof content.type === 'string' && content.type.startsWith('toolCall')) {
+                return content;
+            }
+        }
+        return undefined;
+    }
+
+    /** True while any chat is generating or waiting for an approval. */
+    hasBusyChats(): boolean {
+        if (this.pendingApprovals.size > 0) return true;
+        for (const entry of this.entries.values()) {
+            if (isBusyStatus(entry.status)) return true;
+        }
+        return false;
     }
 
     /**
@@ -156,6 +364,9 @@ export class ChatState {
         this.payloads.delete(chatId);
         this.contentEvents.delete(chatId);
         this.pendingApprovals.delete(chatId);
+        this.unread.delete(chatId);
+        this.hidden.delete(chatId);
+        this.cachedIds.delete(chatId);
         if (this._selectedChatId === chatId) {
             this._selectedChatId = null;
         }
@@ -169,34 +380,40 @@ export class ChatState {
      * approval' status (orange) in `getChatListUpdate`.
      */
     markToolCallWaitingApproval(chatId: string, toolCallId: string): void {
-        if (this.subagentChatIds.has(chatId)) return;
-        let ids = this.pendingApprovals.get(chatId);
-        if (!ids) {
-            ids = new Set<string>();
-            this.pendingApprovals.set(chatId, ids);
+        const owner = this.ownerOf(chatId);
+        // A subagent whose parent we don't know: nothing to badge.
+        if (this.subagentChatIds.has(owner)) return;
+        let calls = this.pendingApprovals.get(owner);
+        if (!calls) {
+            calls = new Map<string, string>();
+            this.pendingApprovals.set(owner, calls);
         }
-        ids.add(toolCallId);
+        calls.set(toolCallId, chatId);
     }
 
     /**
      * Clear a previously-recorded pending approval for this tool call.
      * Called when the tool transitions to running / rejected / called.
-     * Deletes the chat's entry from the map once its set empties so
+     * Deletes the owner's entry from the map once it empties so
      * `hasPendingApproval` returns false without further checks.
      */
     markToolCallNotWaitingApproval(chatId: string, toolCallId: string): void {
-        const ids = this.pendingApprovals.get(chatId);
-        if (!ids) return;
-        ids.delete(toolCallId);
-        if (ids.size === 0) {
-            this.pendingApprovals.delete(chatId);
+        const owner = this.ownerOf(chatId);
+        const calls = this.pendingApprovals.get(owner);
+        if (!calls) return;
+        calls.delete(toolCallId);
+        if (calls.size === 0) {
+            this.pendingApprovals.delete(owner);
         }
     }
 
-    /** True when the given chat has at least one tool call awaiting approval. */
+    /**
+     * True when the given chat has at least one tool call awaiting
+     * approval — its own, or one of the subagents it started.
+     */
     hasPendingApproval(chatId: string): boolean {
-        const ids = this.pendingApprovals.get(chatId);
-        return !!ids && ids.size > 0;
+        const calls = this.pendingApprovals.get(chatId);
+        return !!calls && calls.size > 0;
     }
 
     // ── Pending "New Chat" placeholder ──
@@ -255,13 +472,15 @@ export class ChatState {
         // stays the pendingApprovals map — the moment the last tool call
         // clears, the sidebar reverts to whatever server status was last
         // broadcast (e.g. 'generating' while the model keeps working).
-        const entries = Array.from(this.entries.values())
+        const entries: ChatEntry[] = Array.from(this.entries.values())
             .reverse()
-            .map(entry =>
-                this.hasPendingApproval(entry.id)
-                    ? { ...entry, status: 'waiting-approval' }
-                    : entry,
-            );
+            .filter(entry => !this.hidden.has(entry.id))
+            .map(entry => ({
+                ...entry,
+                ...(this.hasPendingApproval(entry.id) ? { status: 'waiting-approval' } : {}),
+                ...(this.workspaceId !== undefined ? { workspaceId: this.workspaceId } : {}),
+                ...(this.unread.has(entry.id) ? { unread: true } : {}),
+            }));
         return {
             entries,
             selectedId: this._selectedChatId,

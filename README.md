@@ -47,9 +47,72 @@ Release assets are published with [SLSA build provenance](https://slsa.dev/) so 
 > The portable Windows `.exe` can't replace itself — it tells you when a new release is out; download the new `.exe` and use it instead.
 > The managed `eca` server keeps auto-updating in every format.
 
-## Settings
+## Using ECA Desktop
 
-Open **Settings** from the app menu to configure the `eca` server path, extra server args, and other preferences.
+On first launch a short setup downloads the `eca` server, helps you connect a model (API keys found in your environment are picked up), pick a theme and open a first folder. You can replay it anytime from **Help › Replay Onboarding…**.
+
+### Workspaces and chats
+
+A **workspace** is a project folder: ECA reads it, runs tools in it and keeps its chats together. Add one with **Ctrl/⌘+O**, by dropping a folder on the window, or from the recent folders.
+
+- Workspaces stay in the sidebar across restarts. Each runs its own `eca` server only while it's **awake**: idle workspaces go to sleep (after 30 minutes by default, and at most 3 stay awake), but their chats stay listed — opening one wakes the workspace. Messages you type meanwhile are sent once it's ready.
+- A workspace that fails to start shows why, with **Retry**, **Open config** and **Logs**.
+- Chats can be renamed (double-click, F2 or the title), pinned, archived, exported and deleted with an undo. A dot marks chats that finished while you were elsewhere.
+- **Ctrl/⌘+K** searches every workspace's chats (sleeping and archived ones too), workspaces, recent folders and actions.
+
+### Keyboard shortcuts
+
+| Action | Shortcut |
+|--------|----------|
+| Search chats, workspaces & actions | Ctrl/⌘+K |
+| New chat in the current workspace | Ctrl/⌘+N |
+| Add a workspace | Ctrl/⌘+O |
+| Find in chat | Ctrl/⌘+F |
+| Settings | Ctrl/⌘+, |
+| Toggle sidebar | Ctrl/⌘+B |
+| Rename chat | F2 |
+| Next / previous chat | Ctrl+Tab / Ctrl+Shift+Tab |
+| Jump to chat 1–9 | Ctrl/⌘+1…9 |
+| Approve / approve & remember / reject a tool call | Enter / Shift+Enter / Esc |
+| All shortcuts | Ctrl/⌘+/ |
+
+### Settings
+
+**Settings** (Ctrl/⌘+,) gathers the app's preferences — startup, sleeping workspaces, deleting chats, notifications, appearance, the `eca` server binary and shell environment — with the server-side pages: models & providers, MCP servers, workspaces, background jobs, logs and the global config file.
+
+ECA tells you when a chat finishes in the background, needs your approval, or when a server crashes: with a toast, or an OS notification while the app is in the background (Settings › General).
+
+### Themes
+
+Besides Dark, Light and System (follows your OS), pick an accent color, interface and code fonts, the chat width and the sidebar density in **Settings › Appearance**.
+
+Your own themes are JSON files in `~/.config/eca-desktop/themes/` (or `$XDG_CONFIG_HOME/eca-desktop/themes/`); **Open themes folder** creates it with an example. They show up in Settings › Appearance and apply live when you save them:
+
+```json
+{
+  "name": "Midnight",
+  "base": "dark",
+  "colors": {
+    "accent": "#7c8cff",
+    "background": "#0f1424",
+    "sidebar": "#0b0f1c",
+    "foreground": "#d8def0"
+  },
+  "fonts": { "ui": "Inter, sans-serif", "mono": "'JetBrains Mono', monospace" },
+  "variables": { "--eca-diff-insert-bg": "rgba(74, 222, 128, 0.2)" }
+}
+```
+
+- `base`: `dark` or `light`, the built-in theme it starts from.
+- `colors`: any of `accent`, `background`, `sidebar`, `panel`, `panelAlt`, `input`, `hover`, `selection`, `border`, `borderStrong`, `foreground`, `muted`, `subtle`, `code`, `tooltip`, `success`, `warning`, `approval`, `error`, `info`, `logo` (CSS colors).
+- `fonts`: `ui` and/or `mono` (CSS font-family lists).
+- `variables`: any `--sh-*` (app chrome), `--eca-*` (chat) or `--d-*` CSS variable, for what the friendly keys don't cover.
+
+Keys a theme can't use (unknown names, invalid values, anything that would load a URL) are ignored and listed in Settings › Appearance; the rest of the theme still applies. On Windows the folder is `%USERPROFILE%\.config\eca-desktop\themes\`.
+
+### Where things are stored
+
+Preferences, workspaces and the managed `eca` server live in `~/.eca-desktop` (`%USERPROFILE%\.eca-desktop` on Windows). Set the `ECA_DESKTOP_DATA_DIR` environment variable to use another folder, e.g. to try things without touching your setup. Chats themselves are stored by the `eca` server.
 
 ## Troubleshooting
 

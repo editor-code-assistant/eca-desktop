@@ -23,8 +23,19 @@ export const CLIENT_VERSION: string = require('../../package.json').version;
 
 export const DATA_DIR_NAME = '.eca-desktop';
 
+/**
+ * Directory holding the desktop's own state (preferences, workspaces,
+ * chat metadata, logs, the managed server binary). `~/.eca-desktop` by
+ * default; the `ECA_DESKTOP_DATA_DIR` environment variable points it
+ * elsewhere (a relative path is resolved against the working directory)
+ * — handy for trying the app or running it under automation without
+ * touching the real profile.
+ */
 export function getDataDir(): string {
-    const dir = path.join(os.homedir(), DATA_DIR_NAME);
+    const override = process.env.ECA_DESKTOP_DATA_DIR?.trim();
+    const dir = override
+        ? path.resolve(override)
+        : path.join(os.homedir(), DATA_DIR_NAME);
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
     }

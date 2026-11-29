@@ -409,4 +409,155 @@ describe('ChatState', () => {
             expect(state.selectedChatId).toBe('keep');
         });
     });
+
+    describe('workspace id', () => {
+        it('tags every entry with the workspace id when given one', () => {
+            const tagged = new ChatState([{ name: 'p', uri: 'file:///p' }], 'ws-1');
+            tagged.addOrUpdateEntry('a', { title: 'A' });
+            expect(tagged.getChatListUpdate().entries[0].workspaceId).toBe('ws-1');
+        });
+
+        it('omits it otherwise', () => {
+            state.addOrUpdateEntry('a', { title: 'A' });
+            expect(state.getChatListUpdate().entries[0]).not.toHaveProperty('workspaceId');
+        });
+    });
+
+    describe('cached entries (sleeping workspace)', () => {
+        it('lists cached chats newest first, all idle', () => {
+            state.addCachedEntries([
+                { id: 'new', title: 'Newer', updatedAt: 200, messageCount: 4, model: 'm' },
+                { id: 'old', title: 'Older', updatedAt: 100 },
+            ]);
+            const entries = state.getChatListUpdate().entries;
+            expect(entries.map((e) => e.id)).toEqual(['new', 'old']);
+            expect(entries[0]).toMatchObject({ status: 'idle', messageCount: 4, model: 'm', updatedAt: 200 });
+        });
+
+        it('never overrides a live entry', () => {
+            state.addOrUpdateEntry('a', { title: 'Live', status: 'running' });
+            state.addCachedEntries([{ id: 'a', title: 'Cached' }]);
+            expect(state.getEntry('a')).toMatchObject({ title: 'Live', status: 'running' });
+        });
+
+        it('the live server list replaces cached entries wholesale', () => {
+            state.addCachedEntries([{ id: 'a', title: 'Stale title', updatedAt: 1 }]);
+            state.addServerKnownEntries([{ id: 'a', title: 'Fresh title', status: 'idle', messageCount: 9, updatedAt: 5 }]);
+            expect(state.getEntry('a')).toMatchObject({ title: 'Fresh title', messageCount: 9, updatedAt: 5 });
+            // No longer considered cached: nothing to drop.
+            expect(state.dropStaleCachedEntries()).toEqual([]);
+        });
+
+        it('drops cached entries the server no longer reports', () => {
+            state.addCachedEntries([{ id: 'kept', title: 'K' }, { id: 'gone', title: 'G' }]);
+            state.addServerKnownEntries([{ id: 'kept', title: 'K', status: 'idle', messageCount: 1 }]);
+            expect(state.dropStaleCachedEntries()).toEqual(['gone']);
+            expect(state.getChatListUpdate().entries.map((e) => e.id)).toEqual(['kept']);
+        });
+
+        it('getCacheableChats skips the placeholder and hidden chats', () => {
+            state.addOrUpdateEntry('a', { title: 'A', updatedAt: 1 });
+            state.addOrUpdateEntry('b', { title: 'B', updatedAt: 2 });
+            state.addPendingNewChat();
+            state.hide('a');
+            expect(state.getCacheableChats()).toEqual([{ id: 'b', title: 'B', updatedAt: 2 }]);
+        });
+    });
+
+    describe('unread', () => {
+        it('overlays unread on the entry until cleared', () => {
+            state.addOrUpdateEntry('a', { title: 'A' });
+            state.markUnread('a');
+            expect(state.getChatListUpdate().entries[0].unread).toBe(true);
+            expect(state.clearUnread('a')).toBe(true);
+            expect(state.getChatListUpdate().entries[0]).not.toHaveProperty('unread');
+        });
+
+        it('ignores unknown chats and the placeholder', () => {
+            state.markUnread('nope');
+            state.addPendingNewChat();
+            state.markUnread(PENDING_CHAT_ID);
+            expect(state.isUnread('nope')).toBe(false);
+            expect(state.isUnread(PENDING_CHAT_ID)).toBe(false);
+        });
+
+        it('removeEntry forgets it', () => {
+            state.addOrUpdateEntry('a', { title: 'A' });
+            state.markUnread('a');
+            state.removeEntry('a');
+            state.addOrUpdateEntry('a', { title: 'A again' });
+            expect(state.isUnread('a')).toBe(false);
+        });
+    });
+
+    describe('hidden chats (pending delete)', () => {
+        it('are left out of the list but still known', () => {
+            state.addOrUpdateEntry('a', { title: 'A' });
+            state.addOrUpdateEntry('b', { title: 'B' });
+            state.selectedChatId = 'a';
+            state.hide('a');
+            expect(state.getChatListUpdate().entries.map((e) => e.id)).toEqual(['b']);
+            expect(state.hasEntry('a')).toBe(true);
+            expect(state.selectedChatId).toBeNull();
+
+            state.unhide('a');
+            expect(state.getChatListUpdate().entries.map((e) => e.id)).toEqual(['b', 'a']);
+        });
+    });
+
+    describe('runtime state', () => {
+        it('hasBusyChats sees running chats and pending approvals', () => {
+            state.addOrUpdateEntry('a', { title: 'A', status: 'idle' });
+            expect(state.hasBusyChats()).toBe(false);
+            state.updateStatus('a', 'running');
+            expect(state.hasBusyChats()).toBe(true);
+            state.updateStatus('a', 'idle');
+            state.markToolCallWaitingApproval('a', 't1');
+            expect(state.hasBusyChats()).toBe(true);
+        });
+
+        it('resetRuntimeState makes everything idle and clears approvals', () => {
+            state.addOrUpdateEntry('a', { title: 'A', status: 'running' });
+            state.markToolCallWaitingApproval('a', 't1');
+            state.resetRuntimeState();
+            expect(state.getEntry('a')?.status).toBe('idle');
+            expect(state.hasPendingApproval('a')).toBe(false);
+            expect(state.hasBusyChats()).toBe(false);
+        });
+
+        it('resetRuntimeState reports the interrupted chats and tool calls', () => {
+            state.addOrUpdateEntry('a', { title: 'A', status: 'generating' });
+            state.addOrUpdateEntry('b', { title: 'B', status: 'idle' });
+            state.addOrUpdateEntry('c', { title: 'C', status: 'idle' });
+            state.markToolCallWaitingApproval('c', 't1');
+            state.markToolCallWaitingApproval('c', 't2');
+
+            const interrupted = state.resetRuntimeState();
+
+            expect(interrupted.busyChatIds.sort()).toEqual(['a', 'c']);
+            expect(interrupted.pendingToolCalls).toEqual([
+                { chatId: 'c', toolCallId: 't1' },
+                { chatId: 'c', toolCallId: 't2' },
+            ]);
+            expect(state.resetRuntimeState()).toEqual({ busyChatIds: [], pendingToolCalls: [] });
+        });
+
+        it('findToolCallContent returns the latest cached content of a tool call', () => {
+            const ev = (content: Record<string, unknown>): ChatContentReceivedParams => ({ chatId: 'a', role: 'assistant', content });
+            state.pushContentEvent('a', ev({ type: 'toolCallPrepare', id: 't1', name: 'edit_file' }));
+            state.pushContentEvent('a', ev({ type: 'text', text: 'hi' }));
+            state.pushContentEvent('a', ev({ type: 'toolCallRun', id: 't1', name: 'edit_file', manualApproval: true }));
+            state.pushContentEvent('a', ev({ type: 'toolCallRun', id: 't2', name: 'shell' }));
+
+            expect(state.findToolCallContent('a', 't1')).toMatchObject({ type: 'toolCallRun', id: 't1', manualApproval: true });
+            expect(state.findToolCallContent('a', 't3')).toBeUndefined();
+            expect(state.findToolCallContent('b', 't1')).toBeUndefined();
+        });
+
+        it('setTitle renames an entry', () => {
+            state.addOrUpdateEntry('a', { title: 'A' });
+            state.setTitle('a', 'Renamed');
+            expect(state.getEntry('a')?.title).toBe('Renamed');
+        });
+    });
 });

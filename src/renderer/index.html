@@ -11,8 +11,7 @@
          header CSP already enforces the strict prod policy. -->
     <title>ECA Desktop</title>
     <link href="./theme.css" rel="stylesheet">
-    <link href="./sidebar.css" rel="stylesheet">
-    <link href="./welcome.css" rel="stylesheet">
+    <link href="./shell.css" rel="stylesheet">
     <style>
         /* macOS-only titlebar drag region.
          *
@@ -23,9 +22,8 @@
          * the webview area, so this div must NOT render there — even
          * with pointer-events:none, `-webkit-app-region: drag` still
          * captures clicks at the OS level, which would make the top
-         * 38px of the ChatSubHeader (MCPs, usage, trust, export,
-         * settings…) un-clickable. Gated on the .platform-darwin body
-         * class set at the bottom of this file. */
+         * 38px of the chat chrome un-clickable. Gated on the
+         * .platform-darwin body class set by index-bootstrap. */
         .desktop-titlebar {
             display: none;
             -webkit-app-region: drag;
@@ -59,48 +57,31 @@
 <body>
     <div class="desktop-titlebar"></div>
 
-    <div class="app-layout">
-        <!-- Sidebar: chat list -->
-        <aside id="sidebar" class="sidebar">
-            <div class="sidebar-header">
-                <div class="sidebar-title-group">
-                    <!-- Logo rendered via CSS mask (see sidebar.css .sidebar-logo)
-                         so it can be recolored per theme from theme.css's
-                         --eca-logo-fg custom property. -->
-                    <span class="sidebar-logo" role="img" aria-label="ECA"></span>
-                    <span class="sidebar-title">ECA</span>
-                </div>
-                <button id="sidebar-new-chat" class="sidebar-new-chat-btn" title="New Chat">
-                    <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    <span class="sidebar-btn-label">New Chat</span>
-                </button>
-            </div>
-            <div id="sidebar-chat-list" class="sidebar-chat-list"></div>
-            <div class="sidebar-bottom-actions">
-                <button id="sidebar-open-folder" class="sidebar-open-folder-btn" title="New Session">
-                    <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                    <span class="sidebar-btn-label">New Session</span>
-                </button>
-            </div>
-        </aside>
-        <div id="sidebar-overlay" class="sidebar-overlay"></div>
+    <div id="app" class="sh-app">
+        <!-- Workspaces & chats (rendered by shell.ts) -->
+        <aside id="sidebar" class="sh-sidebar" aria-label="Workspaces and chats"></aside>
 
-        <!-- Main content: eca-webview renders here -->
+        <!-- Main content: the empty state, or eca-webview -->
         <main class="app-content">
-            <div id="welcome-screen"></div>
+            <div id="empty-state" class="sh-empty-host" hidden></div>
             <div id="root"></div>
         </main>
+    </div>
+
+    <!-- Shell UI layer: modals, menus, toasts, tooltip -->
+    <div id="sh-layer">
+        <div id="sh-overlays"></div>
+        <div id="sh-menus"></div>
+        <div id="sh-toasts" class="sh-toasts" aria-live="polite"></div>
+        <div id="sh-tooltip" class="sh-tooltip" role="tooltip" hidden></div>
     </div>
 
     <!-- Index bootstrap: transport bridge, platform detection, media URL.
          Extracted from an inline <script> so CSP can drop 'unsafe-inline'. -->
     <script type="module" src="./index-bootstrap.js"></script>
 
-    <!-- Welcome screen logic -->
-    <script src="./welcome.js"></script>
-
-    <!-- Sidebar logic (must run after ecaDesktop is available) -->
-    <script src="./sidebar.js"></script>
+    <!-- Shell: sidebar, empty state, UI layer (needs window.ecaDesktop) -->
+    <script src="./shell.js"></script>
 
     <!-- eca-webview app: <script>/<link> are injected dynamically by
          index-bootstrap.ts above — either from the Vite dev server

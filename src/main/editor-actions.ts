@@ -51,7 +51,11 @@ export function openUrl(data: EditorOpenUrlData): void {
         console.warn('[EditorActions] openUrl refused — disallowed scheme:', data.url);
         return;
     }
-    shell.openExternal(data.url);
+    // No browser / no handler for the scheme: log it rather than leave an
+    // unhandled rejection.
+    shell.openExternal(data.url).catch((err: unknown) => {
+        console.warn('[EditorActions] Could not open', data.url, err);
+    });
 }
 
 export async function saveFile(mainWindow: BrowserWindow, data: EditorSaveFileData): Promise<void> {

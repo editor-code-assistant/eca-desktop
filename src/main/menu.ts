@@ -3,7 +3,6 @@ import type { BrowserWindow } from 'electron';
 import { DOCS_URL, ISSUES_URL } from './constants';
 import * as editorActions from './editor-actions';
 import { getLogStore } from './log-store';
-import { openPreferencesWindow } from './preferences-window';
 
 // Use `app.isPackaged` instead of `NODE_ENV` so dev-only affordances
 // (DevTools, etc.) work under `npm run dev` regardless of environment
@@ -22,14 +21,18 @@ export function createMenu(mainWindow: BrowserWindow) {
         }
     };
 
-    // Raw IPC to the host renderer (sidebar/welcome), bypassing the webview
-    // bridge. Used for chat navigation (sidebar.ts owns the authoritative
-    // chat ordering) and for triggering the native "open folder" dialog.
+    // Raw IPC to the renderer shell, bypassing the webview bridge. Used for
+    // chat navigation (the shell's sidebar owns the authoritative chat
+    // ordering), shell commands and the native "open folder" dialog.
     const sendRenderer = (channel: string, payload?: unknown) => {
         if (!mainWindow.isDestroyed()) {
             mainWindow.webContents.send(channel, payload);
         }
     };
+
+    // Commands the renderer shell carries out (src/renderer/shell.ts):
+    // the palette, find bar, shortcut sheet, sidebar rename… live there.
+    const shellCommand = (command: string) => sendRenderer('shell-command', { command });
 
     // Hidden menu items register `CmdOrCtrl+1..9` as "jump to chat N"
     // accelerators without cluttering the menu bar. `visible: false` keeps
@@ -52,9 +55,11 @@ export function createMenu(mainWindow: BrowserWindow) {
                 { role: 'about' as const },
                 { type: 'separator' as const },
                 {
-                    label: 'Preferences…',
+                    // The in-app Settings (app preferences, providers, MCP,
+                    // workspaces, server, logs, config).
+                    label: 'Settings…',
                     accelerator: 'Cmd+,',
-                    click: () => openPreferencesWindow(mainWindow),
+                    click: () => shellCommand('settings'),
                 },
                 { type: 'separator' as const },
                 { role: 'services' as const },
@@ -74,35 +79,40 @@ export function createMenu(mainWindow: BrowserWindow) {
                 {
                     label: 'New Chat',
                     accelerator: 'CmdOrCtrl+N',
-                    click: () => sendWebview('chat/createNewChat'),
+                    click: () => shellCommand('newChat'),
                 },
                 {
-                    label: 'New Session…',
+                    label: 'Add Workspace…',
+                    accelerator: 'CmdOrCtrl+O',
+                    click: () => sendRenderer('trigger-create-session'),
+                },
+                {
+                    // The former "New Session…" shortcut, kept for muscle memory.
+                    label: 'Add Workspace (alternate)',
                     accelerator: 'CmdOrCtrl+Shift+N',
+                    visible: false,
                     click: () => sendRenderer('trigger-create-session'),
                 },
                 { type: 'separator' },
                 {
-                    label: 'Rename Chat…',
+                    label: 'Rename Chat',
                     accelerator: 'F2',
-                    click: () => sendWebview('chat/renameCurrent'),
-                },
-                {
-                    label: 'Clear Chat',
-                    accelerator: 'CmdOrCtrl+Shift+K',
-                    click: () => sendWebview('chat/clearCurrent'),
+                    click: () => shellCommand('renameChat'),
                 },
                 {
                     label: 'Export Chat…',
                     accelerator: 'CmdOrCtrl+Shift+E',
                     click: () => sendWebview('chat/exportCurrent'),
                 },
-                { type: 'separator' },
                 {
-                    label: 'Close Chat',
-                    accelerator: 'CmdOrCtrl+W',
-                    click: () => sendWebview('chat/closeCurrent'),
+                    label: 'Clear Chat',
+                    accelerator: 'CmdOrCtrl+Shift+K',
+                    click: () => sendWebview('chat/clearCurrent'),
                 },
+                // No "Close Chat" on Cmd/Ctrl+W any more (#9): chats live in
+                // the sidebar, and that key closing one by accident lost the
+                // user's place.
+                { type: 'separator' },
                 {
                     label: 'Close Window',
                     accelerator: 'CmdOrCtrl+Shift+W',
@@ -111,9 +121,9 @@ export function createMenu(mainWindow: BrowserWindow) {
                 ...(isMac ? [] : [
                     { type: 'separator' as const },
                     {
-                        label: 'Preferences…',
+                        label: 'Settings…',
                         accelerator: 'Ctrl+,',
-                        click: () => openPreferencesWindow(mainWindow),
+                        click: () => shellCommand('settings'),
                     },
                     { type: 'separator' as const },
                     { role: 'quit' as const },
@@ -145,20 +155,22 @@ export function createMenu(mainWindow: BrowserWindow) {
             label: 'View',
             submenu: [
                 {
-                    label: 'Toggle Sidebar',
-                    accelerator: 'CmdOrCtrl+B',
-                    click: () => {
-                        const toggle = (global as any).__ecaToggleSidebarCollapse;
-                        if (typeof toggle === 'function') toggle();
-                    },
+                    label: 'Search Chats & Actions…',
+                    accelerator: 'CmdOrCtrl+K',
+                    click: () => shellCommand('palette'),
                 },
                 {
-                    // Inner-webview sidebar toggle (distinct from the native
-                    // sidebar collapse above). Re-keyed to avoid the prior
-                    // accelerator collision on CmdOrCtrl+B.
-                    label: 'Toggle Inner Sidebar',
-                    accelerator: 'CmdOrCtrl+Shift+B',
-                    click: () => sendRenderer('sidebar-toggle'),
+                    label: 'Find in Chat…',
+                    accelerator: 'CmdOrCtrl+F',
+                    click: () => shellCommand('find'),
+                },
+                { type: 'separator' },
+                {
+                    // Collapses the sidebar to a rail; on narrow windows,
+                    // opens / closes the sidebar drawer instead.
+                    label: 'Toggle Sidebar',
+                    accelerator: 'CmdOrCtrl+B',
+                    click: () => shellCommand('toggleSidebar'),
                 },
                 { type: 'separator' },
                 { role: 'reload' },
@@ -169,11 +181,6 @@ export function createMenu(mainWindow: BrowserWindow) {
                 { type: 'separator' },
                 { role: 'togglefullscreen' },
                 { type: 'separator' },
-                {
-                    label: 'Open Settings Page',
-                    accelerator: 'CmdOrCtrl+Shift+,',
-                    click: () => sendWebview('navigateTo', { path: '/settings' }),
-                },
                 {
                     label: 'View Logs',
                     // Re-uses the existing `navigateTo` listener in
@@ -238,6 +245,12 @@ export function createMenu(mainWindow: BrowserWindow) {
             label: 'Help',
             submenu: [
                 {
+                    label: 'Keyboard Shortcuts',
+                    accelerator: 'CmdOrCtrl+/',
+                    click: () => shellCommand('shortcuts'),
+                },
+                { type: 'separator' },
+                {
                     label: 'ECA Documentation',
                     click: () => {
                         shell.openExternal(DOCS_URL);
@@ -248,6 +261,11 @@ export function createMenu(mainWindow: BrowserWindow) {
                     click: () => {
                         shell.openExternal(ISSUES_URL);
                     },
+                },
+                {
+                    // The first-run walkthrough: server, providers, theme, first workspace.
+                    label: 'Replay Onboarding…',
+                    click: () => shellCommand('onboarding'),
                 },
                 { type: 'separator' },
                 {

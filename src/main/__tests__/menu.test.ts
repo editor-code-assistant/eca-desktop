@@ -41,6 +41,8 @@ interface MenuItem {
     accelerator?: string;
     role?: string;
     type?: string;
+    visible?: boolean;
+    click?: () => void;
     submenu?: MenuItem[];
 }
 
@@ -124,6 +126,66 @@ describe('menu.ts — createMenu template', () => {
         const flat = await loadAndBuild();
         const devTools = flat.filter((i) => i.role === 'toggleDevTools');
         expect(devTools.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('binds the shell shortcuts, and Cmd/Ctrl+W no longer closes a chat (#9)', async () => {
+        const flat = await loadAndBuild();
+        const accelerators = new Set(flat.map((i) => i.accelerator).filter(Boolean));
+        for (const acc of ['CmdOrCtrl+N', 'CmdOrCtrl+O', 'CmdOrCtrl+K', 'CmdOrCtrl+F', 'CmdOrCtrl+/', 'CmdOrCtrl+B', 'F2']) {
+            expect(accelerators, acc).toContain(acc);
+        }
+        expect(accelerators).not.toContain('CmdOrCtrl+W');
+    });
+
+    it('routes palette, find, shortcuts, new chat, rename and sidebar to the renderer shell', async () => {
+        const win = makeFakeWindow();
+        const { createMenu } = await import('../menu');
+        createMenu(win);
+        const flat = walkItems(buildFromTemplate.mock.calls[0][0] as MenuItem[]);
+        const send = (win.webContents as unknown as { send: ReturnType<typeof vi.fn> }).send;
+        const expected: Record<string, string> = {
+            'CmdOrCtrl+K': 'palette',
+            'CmdOrCtrl+F': 'find',
+            'CmdOrCtrl+/': 'shortcuts',
+            'CmdOrCtrl+N': 'newChat',
+            F2: 'renameChat',
+            'CmdOrCtrl+B': 'toggleSidebar',
+        };
+        for (const [acc, command] of Object.entries(expected)) {
+            send.mockClear();
+            flat.find((i) => i.accelerator === acc)?.click?.();
+            expect(send, acc).toHaveBeenCalledWith('shell-command', { command });
+        }
+        send.mockClear();
+        flat.find((i) => i.accelerator === 'CmdOrCtrl+O')?.click?.();
+        expect(send).toHaveBeenCalledWith('trigger-create-session', undefined);
+    });
+
+    it('opens the in-app Settings on Cmd/Ctrl+, (no separate Preferences window)', async () => {
+        const win = makeFakeWindow();
+        const { createMenu } = await import('../menu');
+        createMenu(win);
+        const flat = walkItems(buildFromTemplate.mock.calls[0][0] as MenuItem[]);
+        const settings = flat.filter((i) => i.label === 'Settings…');
+        expect(settings).toHaveLength(1);
+        expect(settings[0].accelerator).toMatch(/^(Cmd|Ctrl)\+,$/);
+        settings[0].click?.();
+        const send = (win.webContents as unknown as { send: ReturnType<typeof vi.fn> }).send;
+        expect(send).toHaveBeenCalledWith('shell-command', { command: 'settings' });
+        expect(flat.some((i) => /Preferences/.test(i.label ?? ''))).toBe(false);
+    });
+
+    it('replays the onboarding from the Help menu', async () => {
+        const win = makeFakeWindow();
+        const { createMenu } = await import('../menu');
+        createMenu(win);
+        const template = buildFromTemplate.mock.calls[0][0] as MenuItem[];
+        const help = walkItems((template.find((t) => t.label === 'Help')?.submenu ?? []) as MenuItem[]);
+        const replay = help.find((i) => i.label === 'Replay Onboarding…');
+        expect(replay).toBeDefined();
+        replay?.click?.();
+        const send = (win.webContents as unknown as { send: ReturnType<typeof vi.fn> }).send;
+        expect(send).toHaveBeenCalledWith('shell-command', { command: 'onboarding' });
     });
 
     it('contains the expected top-level menus', async () => {

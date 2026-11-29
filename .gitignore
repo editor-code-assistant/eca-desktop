@@ -4,12 +4,9 @@ node_modules/
 # Build output
 dist/
 release/
-src/renderer/sidebar.js
-src/renderer/welcome.js
-src/renderer/preferences.js
-src/renderer/input-dialog.js
-src/renderer/index-bootstrap.js
-src/renderer/preferences-bootstrap.js
+# esbuild outputs of src/renderer/*.ts (also those of removed entry
+# points — sidebar, welcome, preferences — left in older checkouts)
+src/renderer/*.js
 
 # OS files
 .DS_Store

@@ -1,20 +1,24 @@
-import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'path';
 import * as fs from 'fs';
-import { pathToFileURL, fileURLToPath } from 'url';
 import { createBridge } from './bridge';
+import { ChatCache } from './chat-cache';
+import { ChatMetaStore } from './chat-meta-store';
 import { attachContextMenu } from './context-menu';
 import { getLogStore } from './log-store';
 import { createMenu } from './menu';
+import { NotificationCenter } from './notifications';
+import { OnboardingServer } from './onboarding';
 import { setupAutoUpdater } from './updater';
 import { SessionManager } from './session-manager';
-import { SessionStore, sameWorkspaceUri, workspaceDisplayPath } from './session-store';
+import { SessionStore } from './session-store';
 import type { Preferences} from './preferences-store';
 import { PreferencesStore, isValidTheme } from './preferences-store';
-import { getPreferencesWindow } from './preferences-window';
-import type { WorkspaceFolder } from './protocol';
 import { sanitizeExternalUrl } from './security/url-allowlist';
 import { resolveShellEnv } from './shell-env';
+import { ThemeStore } from './themes';
+import { WorkspaceController } from './workspaces';
 
 // Canonical Electron idiom: `app.isPackaged` is true only in production
 // builds (electron-builder output). Switching from `NODE_ENV==='development'`
@@ -48,7 +52,7 @@ if (process.platform === 'linux' && process.env.ECA_DISABLE_GPU) {
 const TOOLBAR_HEIGHT = 38;           // px – height of our custom toolbar zone
 const TRAFFIC_LIGHTS_HEIGHT = 16;    // px – native macOS button height
 
-function createWindow(): BrowserWindow {
+function createWindow(backgroundColor = '#0c0c0c'): BrowserWindow {
   const isMac = process.platform === 'darwin';
   const mainWindow = new BrowserWindow({
     width: 1100,
@@ -71,7 +75,8 @@ function createWindow(): BrowserWindow {
         }
       : {}),
     frame: isMac ? false : true,
-    backgroundColor: '#0c0c0c',
+    // Painted before the page: match the theme to avoid a flash.
+    backgroundColor,
     icon: path.join(__dirname, '../resources/icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -97,8 +102,8 @@ function createWindow(): BrowserWindow {
     },
   });
 
-  // Always load the desktop shell (sidebar, welcome screen, traffic-light
-  // titlebar) via file://. The React bundle from eca-webview is sourced
+  // Always load the desktop shell (sidebar, empty state, overlays,
+  // traffic-light titlebar) via file://. The React bundle from eca-webview is sourced
   // dynamically by `index-bootstrap.ts` — from the Vite dev server in dev
   // mode, or from the local `eca-webview/dist` build in production. This
   // lets `npm run dev:app` connect to a webview running elsewhere (shared
@@ -232,7 +237,51 @@ async function main(): Promise<void> {
     if (contents.getType() === 'window') attachContextMenu(contents);
   });
 
-  const mainWindow = createWindow();
+  const preferencesStore = new PreferencesStore();
+
+  // User themes (~/.config/eca-desktop/themes, #24): watched; changes are
+  // pushed to the renderer, which re-applies the selected one live.
+  let sendThemes: () => void = () => {};
+  const themeStore = new ThemeStore(() => {
+    syncNativeTheme();
+    sendThemes();
+  });
+
+  // Set once the window exists: its background (shown while resizing or
+  // before the page paints) follows the theme too.
+  let themedWindow: BrowserWindow | null = null;
+
+  /** Native UI (menus, dialogs, scrollbars, prefers-color-scheme) follows the app theme. */
+  function syncNativeTheme(): void {
+    const theme = preferencesStore.get().theme ?? 'dark';
+    nativeTheme.themeSource = theme === 'light' || theme === 'dark' || theme === 'system'
+      ? theme
+      : (themeStore.find(theme)?.base ?? 'dark');
+    syncWindowBackground();
+  }
+
+  function syncWindowBackground(): void {
+    if (themedWindow && !themedWindow.isDestroyed()) themedWindow.setBackgroundColor(windowBackground());
+  }
+  syncNativeTheme();
+  // `system`: the OS switched between light and dark.
+  nativeTheme.on('updated', syncWindowBackground);
+
+  function windowBackground(): string {
+    const theme = preferencesStore.get().theme ?? 'dark';
+    const custom = themeStore.find(theme);
+    if (custom?.preview.background.startsWith('#')) return custom.preview.background;
+    return nativeTheme.shouldUseDarkColors ? '#0c0c0c' : '#ffffff';
+  }
+
+  const mainWindow = createWindow(windowBackground());
+  themedWindow = mainWindow;
+
+  sendThemes = () => {
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('themes-updated', { dir: themeStore.dir, themes: themeStore.list() });
+    }
+  };
 
   // Surface the running app when the user launches a second instance
   // (see requestSingleInstanceLock above).
@@ -246,8 +295,6 @@ async function main(): Promise<void> {
       win.focus();
     }
   });
-
-  const preferencesStore = new PreferencesStore();
 
   // Initialize the log store BEFORE the session manager so the earliest
   // server-lifecycle messages (download, version check, start errors)
@@ -290,12 +337,62 @@ async function main(): Promise<void> {
 
   const sessionManager = new SessionManager(preferencesStore);
   const sessionStore = new SessionStore();
-  const bridge = createBridge(mainWindow, sessionManager);
+  const chatMeta = new ChatMetaStore();
+  const chatCache = new ChatCache();
+  const bridge = createBridge(mainWindow, sessionManager, { chatMeta, chatCache });
+  const workspaces = new WorkspaceController({
+    mainWindow,
+    sessionManager,
+    sessionStore,
+    preferencesStore,
+    chatCache,
+    bridge,
+  });
+  workspaces.registerIpc();
+
+  // First-run setup: a short-lived server to download eca and log into providers.
+  const onboarding = new OnboardingServer(mainWindow, preferencesStore);
+  onboarding.registerIpc();
+
+  // Background chats finishing, approvals waiting, crashed servers:
+  // toasts, or OS notifications while the window is in the background.
+  new NotificationCenter({ mainWindow, preferencesStore, sessionManager });
+
+  // ── User themes IPC ──
+  // Read-only channels (themes:list, preferences:get, app:info) answer
+  // any window — the input dialog themes itself with them; the ones that
+  // change something only answer the main window.
+  const fromMainWindow = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
+    !mainWindow.isDestroyed() && event.sender.id === mainWindow.webContents.id;
+  // Re-reads the folder: a safety net for file systems where watching
+  // is unreliable (network mounts…).
+  ipcMain.handle('themes:list', () => ({ dir: themeStore.dir, themes: themeStore.refresh() }));
+  ipcMain.handle('themes:open-folder', async (event) => {
+    if (!fromMainWindow(event)) return { ok: false, error: 'Rejected' };
+    try {
+      const dir = themeStore.ensureDir();
+      const error = await shell.openPath(dir);
+      return error ? { ok: false, error } : { ok: true, dir };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle('themes:import', async (event) => {
+    if (!fromMainWindow(event)) return { ok: false, error: 'Rejected' };
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import a theme',
+      properties: ['openFile'],
+      filters: [{ name: 'ECA Desktop theme', extensions: ['json'] }],
+    });
+    if (result.canceled || result.filePaths.length === 0) return { ok: false, canceled: true };
+    return themeStore.importFile(result.filePaths[0]);
+  });
 
   // ── Preferences IPC (request/response) ──
   ipcMain.handle('preferences:get', (): Preferences => preferencesStore.get());
 
-  ipcMain.handle('preferences:set', (_event, patch: Partial<Preferences>) => {
+  ipcMain.handle('preferences:set', (event, patch: Partial<Preferences>) => {
+    if (!fromMainWindow(event)) return { ok: false, error: 'Rejected' };
     // Validate server binary path before persisting.
     if (patch && typeof patch.serverBinaryPath === 'string' && patch.serverBinaryPath.trim() !== '') {
       const candidate = patch.serverBinaryPath.trim();
@@ -330,6 +427,7 @@ async function main(): Promise<void> {
     }
 
     const preferences = preferencesStore.set(patch);
+    if (patch && 'theme' in patch) syncNativeTheme();
 
     // Broadcast to every open window so any watcher can refresh.
     for (const win of BrowserWindow.getAllWindows()) {
@@ -341,15 +439,22 @@ async function main(): Promise<void> {
     return { ok: true, preferences };
   });
 
-  ipcMain.handle('preferences:pick-binary', async () => {
-    const parent = getPreferencesWindow() ?? mainWindow;
-    const result = await dialog.showOpenDialog(parent, {
+  ipcMain.handle('preferences:pick-binary', async (event) => {
+    if (!fromMainWindow(event)) return null;
+    const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
       title: 'Select ECA server binary',
     });
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
   });
+
+  // Versions for Settings › About.
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    platform: process.platform,
+  }));
 
   // ── Sidebar collapse ──
   function toggleSidebarCollapse(): void {
@@ -363,166 +468,23 @@ async function main(): Promise<void> {
     }
   }
 
-  ipcMain.on('sidebar-collapse-toggle', () => {
-    toggleSidebarCollapse();
+  // The menu's View › Toggle Sidebar goes through the renderer shell
+  // (drawer on narrow windows), which calls back here.
+  ipcMain.on('sidebar-collapse-toggle', (event) => {
+    if (fromMainWindow(event)) toggleSidebarCollapse();
   });
 
-  // Expose for the menu accelerator (View > Toggle Sidebar)
-  (global as any).__ecaToggleSidebarCollapse = toggleSidebarCollapse;
-
   mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow.webContents.send('welcome-data', {
-      // Enrich with a display path here (not in the renderer): the
-      // sandboxed renderer has no os.homedir()/fileURLToPath.
-      recentWorkspaces: sessionStore.getRecents().map((w) => ({
-        ...w,
-        displayPath: workspaceDisplayPath(w.uri),
-      })),
-    });
+    workspaces.sendWelcomeData();
     // Send initial sidebar collapse state so the renderer can apply it before first paint
     const collapsed = preferencesStore.get().sidebarCollapsed ?? false;
     mainWindow.webContents.send('sidebar-collapse-changed', { collapsed });
   });
 
-  ipcMain.on('session-create', async (_event, data: { uri?: string }) => {
-    let folderPath: string | undefined;
-
-    if (data?.uri) {
-      // Direct URI provided (from recent workspaces). Use fileURLToPath
-      // so paths with spaces / unicode decode correctly — `new URL(uri).pathname`
-      // leaves percent-encoded bytes in place which breaks fs operations on
-      // e.g. `/home/user/My Code` → `/home/user/My%20Code`. Audit finding
-      // "new URL(uri).pathname is percent-encoded".
-      try {
-        folderPath = fileURLToPath(data.uri);
-      } catch {
-        folderPath = data.uri;
-      }
-    } else {
-      // Open folder picker dialog
-      const result = await dialog.showOpenDialog(mainWindow, {
-        properties: ['openDirectory'],
-        title: 'Select Workspace Folder',
-      });
-      if (result.canceled || result.filePaths.length === 0) return;
-      folderPath = result.filePaths[0];
-    }
-
-    if (!folderPath) return;
-
-    const workspaceFolder: WorkspaceFolder = {
-      name: path.basename(folderPath),
-      uri: pathToFileURL(folderPath).href,
-    };
-
-    // Check if session already exists for this workspace (case-insensitive
-    // on Windows, see sameWorkspaceUri).
-    const existing = sessionManager.getAllSessions().find(
-      s => sameWorkspaceUri(s.workspaceFolder.uri, workspaceFolder.uri)
-    );
-    if (existing) {
-      sessionManager.activeSessionId = existing.id;
-      bridge.sendSessionListUpdate();
-      return;
-    }
-
-    const session = sessionManager.createSession(workspaceFolder);
-    sessionManager.activeSessionId = session.id;
-    sessionStore.addRecent({ uri: workspaceFolder.uri, name: workspaceFolder.name });
-
-    // Register the status listener BEFORE starting so the very first
-    // setStatus(Starting) inside `start()` reaches the renderer. This
-    // inline listener is overwritten by bridge.registerServerNotifications
-    // below (invoked via onConnectionReady from within `start()` itself);
-    // both versions behave identically so the hand-off is seamless.
-    session.ecaServer.onStatusChanged = (status) => {
-      if (session.id === sessionManager.activeSessionId) {
-        mainWindow.webContents.send('server-message', {
-          type: 'server/statusChanged',
-          data: status,
-        });
-      }
-      bridge.sendSessionListUpdate();
-    };
-
-    // Register JSON-RPC notification handlers the moment the connection
-    // is live — BEFORE `initialize` is sent. The ECA server emits
-    // `$/progress` (plus a burst of `config/updated`, `tool/serverUpdated`,
-    // `providers/updated`, etc.) from inside its `initialized` handler;
-    // handlers registered after `start()` resolves miss those events
-    // because vscode-jsonrpc drops notifications with no handler at the
-    // time of arrival (no buffering, no replay). See
-    // EcaServer.onConnectionReady for the full rationale.
-    session.ecaServer.onConnectionReady = () => {
-      bridge.registerServerNotifications(session);
-    };
-
-    bridge.sendSessionListUpdate();
-
-    // Switch webview to a fresh chat for the new session
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('server-message', {
-        type: 'chat/createNewChat',
-        data: {},
-      });
-    }
-
-    try {
-      // `start()` resolves once `initialize` has round-tripped AND
-      // `initialized` has been sent — at which point the server has
-      // rehydrated its persisted chats from disk and is safe to answer
-      // `chat/list`. Server status on resolve is either `Initializing`
-      // (post-init async work still running) or `Running` (fast path /
-      // no progress emitted at all). All notification handlers were
-      // already wired via the `onConnectionReady` hook above, so there
-      // is intentionally no post-start register call here.
-      await session.ecaServer.start([workspaceFolder]);
-
-      // Server is now Running — send status + workspace to renderer
-      // (the webview/ready message was already handled before this session existed)
-      if (!mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('server-message', {
-          type: 'server/statusChanged',
-          data: session.ecaServer.status,
-        });
-        mainWindow.webContents.send('server-message', {
-          type: 'server/setWorkspaceFolders',
-          data: [session.workspaceFolder],
-        });
-      }
-
-      // Fetch the persisted chat list so the sidebar reflects prior work in
-      // this workspace. Must happen after notifications are registered so any
-      // follow-up server events (e.g. from a user clicking one of the loaded
-      // entries) are delivered through the existing handlers.
-      await bridge.loadSessionChats(session);
-    } catch (err) {
-      console.error('[Main] Failed to start ECA server for session:', err);
-    }
-
-    bridge.sendSessionListUpdate();
-  });
-
-  ipcMain.on('session-remove', async (_event, data: { sessionId: string }) => {
-    // Notify renderer to clear each chat in this session before destroying it
-    const existing = sessionManager.getSession(data.sessionId);
-    if (existing) {
-      const { entries } = existing.chatState.getChatListUpdate();
-      for (const entry of entries) {
-        mainWindow.webContents.send('server-message', {
-          type: 'chat/deleted',
-          data: entry.id,
-        });
-      }
-    }
-
-    // `removeSession` now awaits the server's graceful stop (with SIGKILL
-    // escalation). Awaiting here keeps the UI update in-order so the
-    // sidebar never flashes a half-stopped session.
-    await sessionManager.removeSession(data.sessionId);
-    bridge.sendSessionListUpdate();
-    bridge.sendChatListUpdate();
-  });
+  // Bring back the sidebar workspaces from the last run (asleep), waking
+  // the one that was active; then keep idle background ones asleep.
+  workspaces.restore();
+  workspaces.startAutoSleep();
 
   app.on('window-all-closed', () => {
     app.quit();
@@ -592,7 +554,7 @@ async function main(): Promise<void> {
       visit(root);
     };
 
-    // Watch renderer files (sidebar, welcome, theme, index.html, bootstraps).
+    // Watch renderer files (shell, theme, index.html, bootstraps).
     const rendererDir = path.join(__dirname, '../src/renderer');
     walkAndWatch(rendererDir, 'Renderer');
 
@@ -620,17 +582,29 @@ async function main(): Promise<void> {
   // `eca` child as an orphan. We `event.preventDefault()`, await every
   // session's stop() (with its own SIGKILL escalation), and only then
   // call `app.exit()` to actually terminate. See audit finding S4.
-  let quittingCleanly = false;
+  // Every quit request is held back while that runs (⌘Q twice, the last
+  // window closing…); `app.exit()` doesn't emit `before-quit`.
+  let quitting = false;
   app.on('before-quit', (event) => {
-    if (quittingCleanly) return; // allow the final app.exit() to proceed
     event.preventDefault();
-    quittingCleanly = true;
+    if (quitting) return;
+    quitting = true;
+    // Persist what the next launch restores (selection, activity), turn
+    // deletions still in their undo window into pending deletes, and
+    // write the chat cache before the servers go away.
+    workspaces.stopAutoSleep();
+    workspaces.persistNow();
+    bridge.flushPendingDeletes();
+    bridge.flushChatCache();
+    chatCache.flush();
     const OVERALL_QUIT_DEADLINE_MS = 8_000;
     const stops = sessionManager.getAllSessions().map(
       (s) => s.ecaServer.stop().catch((err) => {
         console.error('[Main] Error stopping session on quit:', err);
       }),
     );
+    stops.push(onboarding.stop());
+    themeStore.dispose();
     const deadline = new Promise<void>((resolve) =>
       setTimeout(resolve, OVERALL_QUIT_DEADLINE_MS),
     );
