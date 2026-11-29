@@ -202,9 +202,22 @@ describe('PreferencesStore', () => {
         it('drops unknown chat widths and densities', () => {
             const store = new PreferencesStore();
             expect(store.set({ chatWidth: 'wide', density: 'compact' })).toMatchObject({ chatWidth: 'wide', density: 'compact' });
+            expect(store.set({ chatWidth: 'auto' }).chatWidth).toBe('auto');
             const next = store.set({ chatWidth: 'huge' as never, density: 'airy' as never });
             expect(next.chatWidth).toBeUndefined();
             expect(next.density).toBeUndefined();
+        });
+
+        it('keeps the side panel mode, a clamped panel width and the text-growth switch', () => {
+            const store = new PreferencesStore();
+            expect(store.set({ sidePanel: 'closed', sidePanelWidth: 512.7, growChatText: false }))
+                .toMatchObject({ sidePanel: 'closed', sidePanelWidth: 512, growChatText: false });
+            expect(store.set({ sidePanelWidth: 10 }).sidePanelWidth).toBe(280);
+            expect(store.set({ sidePanelWidth: 99999 }).sidePanelWidth).toBe(4000);
+            const next = store.set({ sidePanel: 'floating' as never, sidePanelWidth: 'wide' as never, growChatText: 'yes' as never });
+            expect(next.sidePanel).toBeUndefined();
+            expect(next.sidePanelWidth).toBeUndefined();
+            expect(next.growChatText).toBeUndefined();
         });
 
         it('keeps notification switches only as booleans', () => {

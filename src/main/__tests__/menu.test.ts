@@ -161,6 +161,18 @@ describe('menu.ts — createMenu template', () => {
         expect(send).toHaveBeenCalledWith('trigger-create-session', undefined);
     });
 
+    it('toggles the chat side panel in the webview on Cmd/Ctrl+Alt+B', async () => {
+        const win = makeFakeWindow();
+        const { createMenu } = await import('../menu');
+        createMenu(win);
+        const flat = walkItems(buildFromTemplate.mock.calls[0][0] as MenuItem[]);
+        const item = flat.find((i) => i.accelerator === 'CmdOrCtrl+Alt+B');
+        expect(item?.label).toBe('Toggle Side Panel');
+        item?.click?.();
+        const send = (win.webContents as unknown as { send: ReturnType<typeof vi.fn> }).send;
+        expect(send).toHaveBeenCalledWith('server-message', { type: 'desktop/toggleSidePanel', data: {} });
+    });
+
     it('opens the in-app Settings on Cmd/Ctrl+, (no separate Preferences window)', async () => {
         const win = makeFakeWindow();
         const { createMenu } = await import('../menu');

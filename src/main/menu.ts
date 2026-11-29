@@ -172,6 +172,13 @@ export function createMenu(mainWindow: BrowserWindow) {
                     accelerator: 'CmdOrCtrl+B',
                     click: () => shellCommand('toggleSidebar'),
                 },
+                {
+                    // The chat's side panel (changes, tasks, context),
+                    // which lives in the webview (DesktopWorkbench).
+                    label: 'Toggle Side Panel',
+                    accelerator: 'CmdOrCtrl+Alt+B',
+                    click: () => sendWebview('desktop/toggleSidePanel'),
+                },
                 { type: 'separator' },
                 { role: 'reload' },
                 { role: 'forceReload' },

@@ -153,6 +153,10 @@ function paletteActions(): PaletteAction[] {
             run: () => openWebviewRoute('/settings', { tab: 'appearance' }),
         },
         { title: 'Toggle sidebar', icon: 'panel', kbd: 'Mod+B', run: toggleSidebar },
+        real && {
+            title: 'Toggle side panel', icon: 'panelRight', kbd: 'Mod+Alt+B', keywords: 'changes diff files tasks context usage',
+            run: () => postToWebview('desktop/toggleSidePanel'),
+        },
         real && { title: 'Find in chat', icon: 'search', kbd: 'Mod+F', run: () => paletteHooks.find() },
         real && { title: 'Rename chat', icon: 'pencil', kbd: 'F2', run: renameCurrentChat },
         real && { title: c.pinned ? 'Unpin chat' : 'Pin chat', icon: 'pin', run: () => togglePin(c) },
@@ -375,7 +379,10 @@ document.addEventListener('mousemove', (ev) => {
 const SHORTCUTS: Array<{ group: string; items: Array<[string, string]> }> = [
     {
         group: 'General',
-        items: [['Search chats, workspaces & actions', 'Mod+K'], ['Settings', 'Mod+,'], ['Keyboard shortcuts', 'Mod+/'], ['Toggle sidebar', 'Mod+B']],
+        items: [
+            ['Search chats, workspaces & actions', 'Mod+K'], ['Settings', 'Mod+,'], ['Keyboard shortcuts', 'Mod+/'], ['Toggle sidebar', 'Mod+B'],
+            ['Toggle side panel (changes, tasks, context)', 'Mod+Alt+B'],
+        ],
     },
     {
         group: 'Workspaces & chats',

@@ -23,9 +23,17 @@ export function isValidTheme(value: unknown): value is Theme {
         && ((VALID_THEMES as readonly string[]).includes(value) || CUSTOM_THEME_ID.test(value));
 }
 
-/** Chat column width on wide windows. */
-export type ChatWidth = 'comfortable' | 'wide' | 'full';
-export const VALID_CHAT_WIDTHS: ReadonlyArray<ChatWidth> = ['comfortable', 'wide', 'full'];
+/** Chat column width on wide windows: `auto` follows the window (80 % of
+ *  the chat area, 52–100rem); the others are fixed (52rem, 64rem, all). */
+export type ChatWidth = 'auto' | 'comfortable' | 'wide' | 'full';
+export const VALID_CHAT_WIDTHS: ReadonlyArray<ChatWidth> = ['auto', 'comfortable', 'wide', 'full'];
+
+/** The chat's side panel (changes, tasks, context): `auto` opens it on
+ *  wide windows, `open` keeps it open, `closed` keeps it closed. */
+export type SidePanelMode = 'auto' | 'open' | 'closed';
+export const VALID_SIDE_PANEL_MODES: ReadonlyArray<SidePanelMode> = ['auto', 'open', 'closed'];
+const SIDE_PANEL_MIN_WIDTH = 280;
+const SIDE_PANEL_MAX_WIDTH = 4000;
 
 /** Spacing of the sidebar rows. */
 export type Density = 'comfortable' | 'compact';
@@ -132,8 +140,16 @@ export interface Preferences {
     uiFont?: string;
     /** Font family of code blocks, diffs and logs. When unset, the theme's. */
     codeFont?: string;
-    /** Chat column width on wide windows. When unset, `comfortable`. */
+    /** Chat column width on wide windows. When unset, `auto`. */
     chatWidth?: ChatWidth;
+    /** Grow the chat text a little (up to 12.5 %) as an `auto` column
+     *  gets wide. When unset, defaults to `true`. */
+    growChatText?: boolean;
+    /** The chat's side panel. When unset, `auto`. */
+    sidePanel?: SidePanelMode;
+    /** Width of the docked side panel in px, set by dragging its edge.
+     *  When unset, 28 % of the area right of the sidebar (380–640px). */
+    sidePanelWidth?: number;
     /** Sidebar row spacing. When unset, `comfortable`. */
     density?: Density;
 
@@ -164,7 +180,7 @@ const DEFAULT_PREFERENCES: Preferences = {
 
 const BOOLEAN_PREFERENCES = [
     'sidebarCollapsed', 'resolveShellEnv', 'hideSleepingWorkspaces', 'onboardingCompleted',
-    'notifyFinished', 'notifyApproval', 'systemNotifications',
+    'notifyFinished', 'notifyApproval', 'systemNotifications', 'growChatText',
 ] as const;
 
 /**
@@ -232,6 +248,9 @@ export function normalizePreferences(input: Record<string, unknown>): Preference
     if (merged.uiFont !== undefined && !isFontFamily(merged.uiFont)) delete merged.uiFont;
     if (merged.codeFont !== undefined && !isFontFamily(merged.codeFont)) delete merged.codeFont;
     if (merged.chatWidth !== undefined && !isOneOf(VALID_CHAT_WIDTHS, merged.chatWidth)) delete merged.chatWidth;
+    if (merged.sidePanel !== undefined && !isOneOf(VALID_SIDE_PANEL_MODES, merged.sidePanel)) delete merged.sidePanel;
+    merged.sidePanelWidth = clampInt(merged.sidePanelWidth, SIDE_PANEL_MIN_WIDTH, SIDE_PANEL_MAX_WIDTH);
+    if (merged.sidePanelWidth === undefined) delete merged.sidePanelWidth;
     if (merged.density !== undefined && !isOneOf(VALID_DENSITIES, merged.density)) delete merged.density;
     merged.autoSleepMinutes = clampInt(merged.autoSleepMinutes, 0, AUTO_SLEEP_MAX_MINUTES);
     if (merged.autoSleepMinutes === undefined) delete merged.autoSleepMinutes;

@@ -84,7 +84,10 @@ export interface ShellPreferences {
     accent?: string;
     uiFont?: string;
     codeFont?: string;
-    chatWidth?: 'comfortable' | 'wide' | 'full';
+    chatWidth?: 'auto' | 'comfortable' | 'wide' | 'full';
+    growChatText?: boolean;
+    sidePanel?: 'auto' | 'open' | 'closed';
+    sidePanelWidth?: number;
     density?: 'comfortable' | 'compact';
     notifyFinished?: boolean;
     notifyApproval?: boolean;

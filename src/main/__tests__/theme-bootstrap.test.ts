@@ -13,7 +13,7 @@ const brokenLight: ThemeDefinition = { id: 'custom:paper', base: 'light', vars: 
 
 describe('computeAppearance', () => {
     it('defaults to the dark theme with no overrides', () => {
-        expect(computeAppearance({}, [], true)).toEqual({ theme: 'dark', vars: {}, compact: false });
+        expect(computeAppearance({}, [], true)).toEqual({ theme: 'dark', vars: {}, compact: false, fixedChatText: false });
     });
 
     it('follows the OS for "system"', () => {
@@ -23,8 +23,9 @@ describe('computeAppearance', () => {
 
     it('applies a user theme over its base, and falls back to dark when it is missing or broken', () => {
         expect(computeAppearance({ theme: 'custom:midnight' }, [midnight], false))
-            .toEqual({ theme: 'dark', vars: midnight.vars, compact: false });
-        expect(computeAppearance({ theme: 'custom:gone' }, [midnight], false)).toEqual({ theme: 'dark', vars: {}, compact: false });
+            .toEqual({ theme: 'dark', vars: midnight.vars, compact: false, fixedChatText: false });
+        expect(computeAppearance({ theme: 'custom:gone' }, [midnight], false))
+            .toEqual({ theme: 'dark', vars: {}, compact: false, fixedChatText: false });
         expect(computeAppearance({ theme: 'custom:paper' }, [brokenLight], false).theme).toBe('dark');
     });
 
@@ -48,10 +49,20 @@ describe('computeAppearance', () => {
             '--eca-ui-font': 'Inter, sans-serif',
             '--sh-font-mono': "'Fira Code', monospace",
             '--eca-monospace-font': "'Fira Code', monospace",
-            '--sh-chat-w': 'none',
+            '--sh-chat-w': '100cqi',
         });
         expect(a.compact).toBe(true);
-        expect(computeAppearance({ chatWidth: 'wide' }, [], false).vars['--sh-chat-w']).toBe('64em');
-        expect(computeAppearance({ chatWidth: 'comfortable' }, [], false).vars['--sh-chat-w']).toBeUndefined();
+        expect(computeAppearance({ chatWidth: 'wide' }, [], false).vars['--sh-chat-w']).toBe('64rem');
+        expect(computeAppearance({ chatWidth: 'comfortable' }, [], false).vars['--sh-chat-w']).toBe('52rem');
+    });
+
+    it('leaves the fluid column (and growing text) to the stylesheet by default', () => {
+        for (const chatWidth of [undefined, 'auto']) {
+            const a = computeAppearance({ chatWidth }, [], false);
+            expect(a.vars['--sh-chat-w']).toBeUndefined();
+            expect(a.fixedChatText).toBe(false);
+        }
+        expect(computeAppearance({ growChatText: false }, [], false).fixedChatText).toBe(true);
+        expect(computeAppearance({ growChatText: true }, [], false).fixedChatText).toBe(false);
     });
 });

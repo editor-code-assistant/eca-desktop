@@ -32,6 +32,7 @@ export interface AppearancePrefs {
     uiFont?: string;
     codeFont?: string;
     chatWidth?: string;
+    growChatText?: boolean;
     density?: string;
 }
 
@@ -46,6 +47,8 @@ export interface Appearance {
     theme: ResolvedTheme;
     vars: Record<string, string>;
     compact: boolean;
+    /** The chat text keeps its size on wide chats (`growChatText: false`). */
+    fixedChatText: boolean;
 }
 
 interface ThemeBridge {
@@ -67,7 +70,12 @@ const LEGACY_THEME_CACHE_KEY = 'eca-desktop-theme-cache';
 /** Variables a code font sets (shell + webview code blocks, diffs, config editor). */
 const MONO_VARS = ['--sh-font-mono', '--eca-monospace-font', '--eca-editor-font-family', '--eca-code-font'];
 const UI_FONT_VARS = ['--sh-font-ui', '--eca-ui-font'];
-const CHAT_WIDTHS: Record<string, string> = { wide: '64em', full: 'none' };
+/**
+ * Target width of the chat column (theme.css `--sh-chat-w`, which may use
+ * container units of the chat area). `auto` (or unset) keeps the
+ * stylesheet's fluid default: 80 % of the chat area, 52–100rem.
+ */
+const CHAT_WIDTHS: Record<string, string> = { comfortable: '52rem', wide: '64rem', full: '100cqi' };
 
 const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 
@@ -110,7 +118,7 @@ export function computeAppearance(
     if (prefs.codeFont) for (const v of MONO_VARS) vars[v] = prefs.codeFont;
     const width = prefs.chatWidth ? CHAT_WIDTHS[prefs.chatWidth] : undefined;
     if (width) vars['--sh-chat-w'] = width;
-    return { theme, vars, compact: prefs.density === 'compact' };
+    return { theme, vars, compact: prefs.density === 'compact', fixedChatText: prefs.growChatText === false };
 }
 
 let appliedVars: string[] = [];
@@ -131,6 +139,7 @@ function applyAppearance(a: Appearance): void {
     for (const [name, value] of Object.entries(a.vars)) html.style.setProperty(name, value);
     appliedVars = Object.keys(a.vars);
     html.classList.toggle('sh-density-compact', a.compact);
+    html.classList.toggle('sh-chat-text-fixed', a.fixedChatText);
     try {
         localStorage.setItem(CACHE_KEY, JSON.stringify(a));
         localStorage.setItem(LEGACY_THEME_CACHE_KEY, a.theme);
@@ -149,14 +158,14 @@ function readCache(): Appearance {
                 for (const [k, v] of Object.entries(a.vars ?? {})) {
                     if (k.startsWith('--') && typeof v === 'string') vars[k] = v;
                 }
-                return { theme: a.theme, vars, compact: a.compact === true };
+                return { theme: a.theme, vars, compact: a.compact === true, fixedChatText: a.fixedChatText === true };
             }
         }
         const legacy = localStorage.getItem(LEGACY_THEME_CACHE_KEY);
-        return { theme: legacy === 'light' ? 'light' : 'dark', vars: {}, compact: false };
+        return { theme: legacy === 'light' ? 'light' : 'dark', vars: {}, compact: false, fixedChatText: false };
     } catch {
         // Storage may be unavailable (private browsing, sandbox, etc.)
-        return { theme: 'dark', vars: {}, compact: false };
+        return { theme: 'dark', vars: {}, compact: false, fixedChatText: false };
     }
 }
 

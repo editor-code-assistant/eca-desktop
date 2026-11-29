@@ -319,16 +319,62 @@ html.sh-density-compact[data-editor="desktop"] {
   }
 }
 
-/* ── Big mode (≥1100px): centered content, card-style prompt ── */
+/* ── The chat column ──
+   One column for the whole chat — messages, tool cards, code, tables,
+   diffs, approvals, the tasks bar and the composer — whose width follows
+   the space it gets: --sh-chat-w, by default 80 % of the chat area (the
+   webview's .chat-container, narrower when the side panel is docked),
+   never below 52rem (today's width) unless the area itself is, at most
+   100rem. Settings › Appearance › Chat width can pin it instead
+   (theme-bootstrap.ts sets --sh-chat-w to 52rem / 64rem / 100cqi).
+   Registered so the children inherit a computed px length. */
+@property --sh-col { syntax: '<length>'; inherits: true; initial-value: 832px; }
+@property --sh-gutter { syntax: '<length>'; inherits: true; initial-value: 16px; }
+
+/* ── Big mode (≥1100px): the fluid column, card-style prompt ── */
 @media (min-width: 1100px) {
-  /* Constrain content width and center (Settings › Appearance › Chat
-     width sets --sh-chat-w: 64em for "Wide", none for "Full"). */
-  [data-editor="desktop"] .messages-container,
-  [data-editor="desktop"] .prompt-area {
-    max-width: var(--sh-chat-w, 52em);
+  [data-editor="desktop"] .chat-container.desktop {
+    container: sh-chat / inline-size;
+  }
+  [data-editor="desktop"] .chat-container.desktop > * {
+    --sh-gutter: clamp(16px, 2.2cqi, 40px);
+    /* 20px: the messages scroller keeps a 10px scrollbar gutter on both
+       edges, so the column stays centered under the top bar. */
+    --sh-col: min(100cqi - 2 * var(--sh-gutter) - 20px, var(--sh-chat-w, clamp(52rem, 80cqi, 100rem)));
+  }
+
+  /* The messages scroller spans the whole chat area (the wheel works over
+     the margins, the scrollbar sits at the edge) and centers the column
+     with its padding: its rows are 100 % of the content box. */
+  [data-editor="desktop"] .chat-container.desktop .messages-container {
+    scrollbar-gutter: stable both-edges;
+    padding-inline: max(var(--sh-gutter), (100% - 20px - var(--sh-col)) / 2);
+  }
+  [data-editor="desktop"] .chat-container.desktop > .prompt-area:not(.hero),
+  [data-editor="desktop"] .chat-container.desktop > .chat-task {
+    max-width: var(--sh-col);
     margin-left: auto;
     margin-right: auto;
     width: 100%;
+    box-sizing: border-box;
+  }
+
+  /* The text grows a little with a wide column: +1px per 80px past
+     1280px, up to 12.5 % (Settings › Appearance › "Grow the text"). */
+  html:not(.sh-chat-text-fixed)[data-editor="desktop"] .chat-container.desktop .messages-container,
+  html:not(.sh-chat-text-fixed)[data-editor="desktop"] .chat-container.desktop > .prompt-area:not(.hero) {
+    font-size: clamp(1rem, 1rem + (var(--sh-col) - 1280px) / 80, 1.125rem);
+  }
+
+  /* Long table cells wrap within the column instead of making the whole
+     table scroll sideways (the first column keeps its labels on a line). */
+  [data-editor="desktop"] .chat-container.desktop .table-wrapper td {
+    white-space: normal;
+    min-width: 12em;
+  }
+  [data-editor="desktop"] .chat-container.desktop .table-wrapper td:first-child {
+    white-space: nowrap;
+    min-width: 0;
   }
 
   /* Card-style prompt: full border replaces webview's top-border-only */
@@ -372,14 +418,12 @@ html.sh-density-compact[data-editor="desktop"] {
   }
 
   /* ═══ Chat messages: contained, chat-like blocks (big mode only) ═══
-     Keep the 52em column, but cap each message block so the chat reads
-     like a chat, not a full-width log. User messages become right-aligned
-     bubbles; agent-side blocks (tool calls, reasoning, hooks, subagent)
-     keep their left accent border and sit at the start of the column. */
+     User messages become right-aligned bubbles; agent-side blocks (tool
+     calls, reasoning, hooks, subagent) keep their left accent border and
+     sit at the start of the column. */
 
-  /* More vertical breathing room + tiny horizontal gutter */
+  /* More vertical breathing room */
   [data-editor="desktop"] .messages-container {
-    padding-inline: 0.25em;
     gap: 1em;
   }
 
@@ -387,11 +431,11 @@ html.sh-density-compact[data-editor="desktop"] {
      Each message is wrapped in an unclassed motion.div inside
      .messages-container, so align-self can't reach the card. Instead:
        width: fit-content  → shrink to content
-       max-width: 36em     → wrap past the reading cap
+       max-width           → wrap at three quarters of the column
        margin-left: auto   → push to the right within the wrapper */
   [data-editor="desktop"] .user-message-card {
     width: fit-content;
-    max-width: 36em;
+    max-width: min(48em, 75%);
     margin-left: auto;
     margin-right: 0;
     border-left: none;
@@ -420,8 +464,8 @@ html.sh-density-compact[data-editor="desktop"] {
        card's left edge.
      - Width: content-sized when collapsed (chip feel). When the
        body mounts (`:has(> .*-card-body)`), min-width jumps to
-       100% so the card extends to fill the column (up to 44em),
-       and a gentle drop shadow lifts it off the chat surface.
+       100% so the card extends to fill the column, and a gentle
+       drop shadow lifts it off the chat surface.
      - State tint: when a card is active/succeeded/failed/etc.,
        the outer border picks up the status color at low alpha so
        the whole perimeter reads as the state, not just the left.
@@ -434,7 +478,7 @@ html.sh-density-compact[data-editor="desktop"] {
   [data-editor="desktop"] .chat-question {
     width: fit-content;
     min-width: 0;
-    max-width: 44em;
+    max-width: 100%;
     margin-right: auto;
     border-top: 1px solid color-mix(in srgb, var(--eca-base-border) 75%, transparent);
     border-right: 1px solid color-mix(in srgb, var(--eca-base-border) 75%, transparent);
