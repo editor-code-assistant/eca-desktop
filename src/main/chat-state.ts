@@ -491,26 +491,45 @@ export class ChatState {
     // ── Rehydration ──
 
     /**
-     * Replays cached state into the renderer after a reload.
-     * Sends chat/opened for each cached payload, then batch-replays content events.
+     * Replays the chats cached here into a (re)loaded webview the way the
+     * server's `chat/open` does: `chat/cleared` (messages) for each
+     * top-level chat, the `chat/opened` payloads, then each chat's
+     * content events in one batch, subagents' last since they land in
+     * their parent's tool call. Clearing first makes a replay idempotent:
+     * the webview appends what it receives, so a second replay into the
+     * same page used to duplicate every transcript.
      */
-    rehydrate(sendToRenderer: (type: string, data: unknown) => void, workspaceFolders: WorkspaceFolder[]): void {
-        // Re-send workspace folders
-        sendToRenderer('server/setWorkspaceFolders', workspaceFolders);
+    replayChats(sendToRenderer: (type: string, data: unknown) => void): void {
+        const topLevel = new Set<string>();
+        for (const chatId of [...this.payloads.keys(), ...this.contentEvents.keys()]) {
+            if (!this.subagentChatIds.has(chatId)) topLevel.add(chatId);
+        }
+        for (const chatId of topLevel) {
+            sendToRenderer('chat/cleared', { chatId, messages: true });
+        }
 
-        // Re-open each chat shell
         for (const [, payload] of this.payloads) {
             sendToRenderer('chat/opened', payload);
         }
 
-        // Batch-replay content events
-        for (const [, events] of this.contentEvents) {
-            if (events.length > 0) {
-                sendToRenderer('chat/batchContentReceived', events);
-            }
+        const subagentBatches: ChatContentReceivedParams[][] = [];
+        for (const [chatId, events] of this.contentEvents) {
+            if (events.length === 0) continue;
+            if (this.subagentChatIds.has(chatId)) subagentBatches.push(events);
+            else sendToRenderer('chat/batchContentReceived', events);
         }
+        for (const events of subagentBatches) {
+            sendToRenderer('chat/batchContentReceived', events);
+        }
+    }
 
-        // Restore selection
+    /**
+     * Replays cached state into the renderer after a reload: the
+     * workspace folders, the chats (`replayChats`) and the selection.
+     */
+    rehydrate(sendToRenderer: (type: string, data: unknown) => void, workspaceFolders: WorkspaceFolder[]): void {
+        sendToRenderer('server/setWorkspaceFolders', workspaceFolders);
+        this.replayChats(sendToRenderer);
         if (this._selectedChatId && this.payloads.has(this._selectedChatId)) {
             sendToRenderer('chat/selectChat', this._selectedChatId);
         }

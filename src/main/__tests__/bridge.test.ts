@@ -93,6 +93,7 @@ interface FakeSession {
     };
     chatState: {
         rehydrate: ReturnType<typeof vi.fn>;
+        replayChats: ReturnType<typeof vi.fn>;
         getChatListUpdate: () => { entries: { id: string }[]; selectedId: null };
         removePendingChat: ReturnType<typeof vi.fn>;
         addPendingNewChat: ReturnType<typeof vi.fn>;
@@ -132,6 +133,7 @@ function makeFakeSession(id = 's-1'): FakeSession {
         },
         chatState: {
             rehydrate: vi.fn(),
+            replayChats: vi.fn(),
             getChatListUpdate: () => ({ entries: [], selectedId: null }),
             removePendingChat: vi.fn(),
             addPendingNewChat: vi.fn(),
@@ -390,8 +392,8 @@ describe('bridge', () => {
         });
     });
 
-    describe('did-finish-load rehydration', () => {
-        it('invokes chatState.rehydrate on every session after the main window finishes loading', () => {
+    describe('rehydration on reload', () => {
+        it('replays the chats on webview/ready, every workspace\'s, not on did-finish-load', async () => {
             const s1 = makeFakeSession('s-1');
             const s2 = makeFakeSession('s-2');
             const sessionManager = makeFakeSessionManager([s1, s2]);
@@ -400,11 +402,19 @@ describe('bridge', () => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             createBridge(mainWindow as any, sessionManager as any);
 
-            // Simulate the webContents 'did-finish-load' event
+            // The page loaded, but the webview may not listen yet: a replay
+            // here could be lost, or land on top of the webview/ready one.
             mainWindow.webContents.emit('did-finish-load');
+            expect(s1.chatState.rehydrate).not.toHaveBeenCalled();
+            expect(s1.chatState.replayChats).not.toHaveBeenCalled();
+            expect(s2.chatState.replayChats).not.toHaveBeenCalled();
 
+            await ipcHandlers.get('webview-message')!({ sender: { id: 1 } }, { type: 'webview/ready', data: {} });
+
+            // The active workspace with its folder and selection, the other's chats too.
             expect(s1.chatState.rehydrate).toHaveBeenCalledOnce();
-            expect(s2.chatState.rehydrate).toHaveBeenCalledOnce();
+            expect(s2.chatState.replayChats).toHaveBeenCalledOnce();
+            expect(s2.chatState.rehydrate).not.toHaveBeenCalled();
         });
     });
 
@@ -1315,6 +1325,74 @@ describe('bridge', () => {
             expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/deleted', data: 'c2' });
             expect(session.chatState.selectedChatId).toBe('c1');
             warn.mockRestore();
+        });
+    });
+
+    describe('reload', () => {
+        /** Transcripts as the webview builds them: content appends, `chat/cleared` (messages) empties. */
+        function transcriptsOf(mainWindow: ReturnType<typeof makeFakeMainWindow>): Map<string, unknown[]> {
+            const chats = new Map<string, unknown[]>();
+            for (const m of serverMessagesOf(mainWindow)) {
+                const data = m.data as { chatId?: string; messages?: boolean };
+                if (m.type === 'chat/cleared' && data.messages && data.chatId) {
+                    chats.set(data.chatId, []);
+                } else if (m.type === 'chat/batchContentReceived') {
+                    for (const e of m.data as Array<{ chatId: string }>) {
+                        chats.set(e.chatId, [...(chats.get(e.chatId) ?? []), e]);
+                    }
+                }
+            }
+            return chats;
+        }
+
+        function cacheChat(session: RealSession, chatId: string, texts: string[]): void {
+            session.chatState.cachePayload(chatId, { chatId, title: chatId } as never);
+            for (const text of texts) {
+                session.chatState.pushContentEvent(chatId, { chatId, role: 'assistant', content: { type: 'text', text } } as never);
+            }
+        }
+
+        it('shows each transcript once however many times the webview says it is ready', async () => {
+            const { session, mainWindow, handler } = setupWorkspace('Running');
+            cacheChat(session, 'c1', ['hi', 'there']);
+            session.chatState.selectedChatId = 'c1';
+
+            mainWindow.webContents.emit('did-finish-load');
+            // React StrictMode (dev) posts webview/ready twice.
+            await handler(trusted, { type: 'webview/ready', data: {} });
+            await handler(trusted, { type: 'webview/ready', data: {} });
+
+            expect(transcriptsOf(mainWindow).get('c1')).toHaveLength(2);
+            // Each replay clears the chat first, as the server's chat/open does.
+            const types = serverMessagesOf(mainWindow).map((m) => m.type);
+            const first = types.indexOf('chat/cleared');
+            expect(types.slice(first, first + 3)).toEqual(['chat/cleared', 'chat/opened', 'chat/batchContentReceived']);
+            expect(types.filter((t) => t === 'chat/cleared')).toHaveLength(2);
+        });
+
+        it('replays the other workspaces\' opened chats too, the active one setting folder and selection', async () => {
+            const a = makeRealSession('ws-a');
+            const b = makeRealSession('ws-b');
+            cacheChat(a, 'a1', ['in a']);
+            cacheChat(b, 'b1', ['in b', 'more b']);
+            a.chatState.selectedChatId = 'a1';
+            b.chatState.selectedChatId = 'b1';
+            const sessionManager = makeFakeSessionManager([a, b]);
+            sessionManager.activeSessionId = 'ws-a';
+            const mainWindow = makeFakeMainWindow(1);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            createBridge(mainWindow as any, sessionManager as any);
+
+            await ipcHandlers.get('webview-message')!(trusted, { type: 'webview/ready', data: {} });
+
+            const transcripts = transcriptsOf(mainWindow);
+            expect(transcripts.get('a1')).toHaveLength(1);
+            expect(transcripts.get('b1')).toHaveLength(2);
+            const msgs = serverMessagesOf(mainWindow);
+            expect(msgs.filter((m) => m.type === 'chat/selectChat')).toEqual([{ type: 'chat/selectChat', data: 'a1' }]);
+            const folders = msgs.filter((m) => m.type === 'server/setWorkspaceFolders').map((m) => m.data);
+            expect(folders.length).toBeGreaterThan(0);
+            expect(folders.every((f) => JSON.stringify(f) === JSON.stringify([a.workspaceFolder]))).toBe(true);
         });
     });
 });

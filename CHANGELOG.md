@@ -185,6 +185,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifies the macOS code signature before a release can go out.
 
 ### Fixed
+- Reloading the window (View › Reload) no longer shows the open chats
+  twice: their transcripts were replayed both when the page loaded and
+  when the chat view was ready (three times in dev). Chats of the other
+  workspaces also keep their content after a reload, where they could
+  come back empty.
 - The active chat no longer jumps back to the welcome screen (#22): the
   welcome takeover is gone and workspaces stay in the sidebar.
 - Long prompts no longer push the chat out of the window (#10, #19).

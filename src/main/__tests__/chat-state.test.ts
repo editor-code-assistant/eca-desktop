@@ -190,6 +190,53 @@ describe('ChatState', () => {
             const selectCalls = sendFn.mock.calls.filter(c => c[0] === 'chat/selectChat');
             expect(selectCalls).toHaveLength(0);
         });
+
+        it('clears each chat before replaying it, as the server\'s chat/open does', () => {
+            const payload = { chatId: 'chat-1', title: 'T' } as ChatOpenedParams;
+            const event = { chatId: 'chat-1', role: 'assistant', content: { type: 'text', text: 'x' } } as unknown as ChatContentReceivedParams;
+            state.cachePayload('chat-1', payload);
+            state.pushContentEvent('chat-1', event);
+
+            const sendFn = vi.fn();
+            state.replayChats(sendFn);
+            expect(sendFn.mock.calls).toEqual([
+                ['chat/cleared', { chatId: 'chat-1', messages: true }],
+                ['chat/opened', payload],
+                ['chat/batchContentReceived', [event]],
+            ]);
+        });
+
+        it('replays a subagent\'s events after its parent\'s, without clearing the subagent', () => {
+            const sub = { chatId: 'sub-1', parentChatId: 'chat-1', role: 'assistant', content: { type: 'text', text: 's' } } as unknown as ChatContentReceivedParams;
+            const parent = { chatId: 'chat-1', role: 'assistant', content: { type: 'text', text: 'p' } } as unknown as ChatContentReceivedParams;
+            state.markAsSubagent('sub-1', 'chat-1');
+            // The subagent's events got cached first (e.g. the parent was re-opened since).
+            state.pushContentEvent('sub-1', sub);
+            state.pushContentEvent('chat-1', parent);
+
+            const sendFn = vi.fn();
+            state.replayChats(sendFn);
+            expect(sendFn.mock.calls.filter((c) => c[0] === 'chat/cleared').map((c) => c[1])).toEqual([{ chatId: 'chat-1', messages: true }]);
+            expect(sendFn.mock.calls.filter((c) => c[0] === 'chat/batchContentReceived').map((c) => c[1])).toEqual([[parent], [sub]]);
+        });
+
+        it('ends the same whether it replays once or twice', () => {
+            state.cachePayload('chat-1', { chatId: 'chat-1' } as ChatOpenedParams);
+            for (const text of ['a', 'b', 'c']) {
+                state.pushContentEvent('chat-1', { chatId: 'chat-1', role: 'assistant', content: { type: 'text', text } } as unknown as ChatContentReceivedParams);
+            }
+            // The webview's semantics: content appends, a messages clear empties.
+            let messages: unknown[] = [];
+            const webview = (type: string, data: unknown) => {
+                if (type === 'chat/cleared' && (data as { messages?: boolean }).messages) messages = [];
+                if (type === 'chat/batchContentReceived') messages = [...messages, ...(data as unknown[])];
+            };
+            state.rehydrate(webview, []);
+            const once = messages;
+            state.rehydrate(webview, []);
+            expect(messages).toEqual(once);
+            expect(messages).toHaveLength(3);
+        });
     });
 
     describe('workspace folder name', () => {

@@ -284,8 +284,8 @@ export function createBridge(
     // every buffered event has already been pushed to that cache by the
     // `chat/contentReceived` notification handler. Flushing the buffer
     // into a page that is about to be rehydrated would apply those
-    // events twice (the webview's replay path doesn't reset messages),
-    // so both rehydration paths discard the buffer instead.
+    // events twice (in the replay, then again as a live batch), so a
+    // reload (`did-finish-load`) and `webview/ready` discard it instead.
     function discardPendingContentEvents(): void {
         if (contentFlushTimer) {
             clearTimeout(contentFlushTimer);
@@ -393,7 +393,7 @@ export function createBridge(
 
     mainWindow.webContents.on('did-finish-load', () => {
         // The page was just (re)loaded — anything still buffered will be
-        // replayed from the rehydration cache below; see
+        // replayed from the rehydration cache on `webview/ready`; see
         // discardPendingContentEvents.
         discardPendingContentEvents();
         const activeSession = getActiveSession();
@@ -417,10 +417,9 @@ export function createBridge(
             }
         }
 
-        // Rehydrate all sessions
-        for (const session of sessionManager.getAllSessions()) {
-            session.chatState.rehydrate(sendToRenderer, [session.workspaceFolder]);
-        }
+        // The chats are replayed on `webview/ready`, once the webview
+        // listens (handleWebviewReady). Replaying them here as well
+        // doubled every transcript whenever these messages made it in time.
 
         sendChatListUpdate();
         sendSessionListUpdate();
@@ -994,6 +993,14 @@ export function createBridge(
         // them here would double-apply them.
         discardPendingContentEvents();
         sendSessionContext(session);
+        // The webview holds the opened chats of every workspace (switching
+        // to one doesn't open it again): replay the other workspaces'
+        // chats too, then the active one's with its folder and selection.
+        // Each replay clears what it replays, so a second `webview/ready`
+        // in the same page (React StrictMode in dev) duplicates nothing.
+        for (const other of sessionManager.getAllSessions()) {
+            if (other !== session) other.chatState.replayChats(sendToRenderer);
+        }
         session.chatState.rehydrate(sendToRenderer, [session.workspaceFolder]);
         // A chat selected before the webview mounted (e.g. the last chat
         // restored at startup) may still be waiting for its `chat/open`;
