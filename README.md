@@ -60,6 +60,13 @@ A **workspace** is a project folder: ECA reads it, runs tools in it and keeps it
 - Chats can be renamed (double-click, F2 or the title), pinned, archived, exported and deleted with an undo. A dot marks chats that finished while you were elsewhere.
 - **Ctrl/⌘+K** searches every workspace's chats (sleeping and archived ones too), workspaces, recent folders and actions.
 
+### The chat on large windows
+
+- The chat is one column — messages, tool cards, code, tables, diffs and the composer — that grows with the window: 80% of the chat area, from 52em up to 100em, with the text a little bigger when it gets very wide. **Settings › Appearance** can pin it instead (*Comfortable*, *Wide*, *Full*) or keep the text size. The whole chat area scrolls, wherever the pointer is.
+- Diffs go **side by side** when there's room; each diff can be pinned to *Unified* or *Side by side*.
+- The **side panel** (**Ctrl/⌘+Alt+B**, View › Toggle Side Panel, or the top bar's panel button) sits next to the chat: **Changes** lists the files the chat edited with each edit's diff, *Show in chat*, *Open*, and *Approve* / *Reject* for an edit waiting for you; **Tasks** shows the agent's plan; **Context** the context window, cost, subagents, background jobs and MCP servers. It opens by itself on wide windows (*Auto*, see Settings › Appearance › Side panel), covers the chat on narrow ones (Esc closes it); drag its edge to resize it (double-click resets), or widen it to half the window.
+- When the margins get big enough, an **outline** of the chat sits on the left: your prompts, what each turn edited, approvals waiting and the answers' headings. It follows your reading and jumps on click.
+
 ### Keyboard shortcuts
 
 | Action | Shortcut |
@@ -70,6 +77,7 @@ A **workspace** is a project folder: ECA reads it, runs tools in it and keeps it
 | Find in chat | Ctrl/⌘+F |
 | Settings | Ctrl/⌘+, |
 | Toggle sidebar | Ctrl/⌘+B |
+| Toggle side panel | Ctrl/⌘+Alt+B |
 | Rename chat | F2 |
 | Next / previous chat | Ctrl+Tab / Ctrl+Shift+Tab |
 | Jump to chat 1–9 | Ctrl/⌘+1…9 |
@@ -84,7 +92,7 @@ ECA tells you when a chat finishes in the background, needs your approval, or wh
 
 ### Themes
 
-Besides Dark, Light and System (follows your OS), pick an accent color, interface and code fonts, the chat width and the sidebar density in **Settings › Appearance**.
+Besides Dark, Light and System (follows your OS), pick an accent color, interface and code fonts, the chat width and text growth, the side panel and the sidebar density in **Settings › Appearance**.
 
 Your own themes are JSON files in `~/.config/eca-desktop/themes/` (or `$XDG_CONFIG_HOME/eca-desktop/themes/`); **Open themes folder** creates it with an example. They show up in Settings › Appearance and apply live when you save them:
 

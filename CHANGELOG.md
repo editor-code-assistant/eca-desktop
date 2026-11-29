@@ -41,6 +41,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool approvals get a full-width card showing the diff or command:
   Enter approves, Shift+Enter approves and remembers, Esc rejects, and
   "Approve all in this chat" trusts the rest of the chat.
+- The chat uses the room of large windows: one column for the whole
+  chat (messages, tool cards, code, tables, diffs, approvals, the tasks
+  bar and the composer) that follows the window, 80% of the chat area
+  from 52em up to 100em, with the text up to 12% bigger when it gets
+  very wide. It used to stay a 52em column with empty margins on a
+  maximized 2K window. Settings › Appearance › Chat width "Auto" (the
+  default; Comfortable, Wide and Full still pin it) and "Grow the text
+  with the chat". The whole chat area scrolls, wherever the pointer is,
+  and long table cells wrap instead of making the table scroll
+  sideways. Below a 1,100px window nothing changes.
+- Side panel next to the chat (Ctrl/⌘+Alt+B, View › Toggle Side Panel,
+  or the top bar's panel button, which counts the changed files while
+  it's hidden): Changes lists the files the chat edited, subagents
+  included, created (A) or modified (M), with each edit's diff, Show
+  in chat and Open, and an edit waiting for approval first with
+  Approve / Reject; Tasks shows the agent's plan; Context the
+  context window and its breakdown, cost and plan usage, subagents,
+  this chat's background jobs and the MCP servers (the top bar's usage
+  and MCP chips open it). It opens by itself on wide windows (Settings ›
+  Appearance › Side panel: Auto, Open or Closed), covers the chat on
+  narrow ones (Esc closes it), and can be resized by its edge
+  (double-click resets) or widened to half the window. File cards in
+  the chat still expand in place and get a "Show in the side panel"
+  button.
+- Diffs go side by side when there's room (from 980px wide, in the
+  chat's file cards and in the side panel), long lines wrapped; each
+  diff can be pinned to Unified or Side by side.
+- An outline of the chat in the left margin when the window leaves room
+  for it: the prompts, what each turn edited, approvals waiting and the
+  answers' headings. It marks the part being read and jumps there on
+  click.
 - Command palette (Ctrl/⌘+K): search the chats of every workspace
   (sleeping and archived ones too), workspaces, recent folders and
   actions. Typing a workspace name and a space searches only its chats;
@@ -64,8 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   View logs); OS notifications instead while ECA is in the background.
   Each can be turned off in Settings › General.
 - Appearance: a System theme that follows the OS, an accent color,
-  interface and code fonts, chat width (Comfortable / Wide / Full) and
-  a compact sidebar. Your own themes are JSON files in
+  interface and code fonts, chat width (Auto / Comfortable / Wide /
+  Full) and a compact sidebar. Your own themes are JSON files in
   `~/.config/eca-desktop/themes` (colors, fonts and CSS variables over
   the Dark or Light base), listed in Settings › Appearance, applied live
   when you save them, and importable from there (#24). Keys a theme
