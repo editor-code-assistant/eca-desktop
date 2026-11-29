@@ -123,15 +123,18 @@ describe('loadThemes / ThemeStore', () => {
     });
 
     it('keeps ids stable and valid: a file named like its id keeps it, long names fit', () => {
-        write('Midnight.json', { name: 'Upper', colors: { accent: '#111111' } });
-        write('midnight.json', { name: 'Lower', colors: { accent: '#222222' } });
+        // Both slug to "mid-night" (names that differ only by case would be
+        // one file on case-insensitive disks — macOS, Windows). "Mid Night"
+        // sorts first, yet "mid-night.json", named like the id, gets it.
+        write('Mid Night.json', { name: 'Spaced', colors: { accent: '#111111' } });
+        write('mid-night.json', { name: 'Dashed', colors: { accent: '#222222' } });
         const long = `${'a'.repeat(70)}.json`;
         write(long, { colors: { accent: '#333333' } });
         write(`${'a'.repeat(64)}-x.json`, { colors: { accent: '#444444' } });
 
         const byName = Object.fromEntries(loadThemes(dir).map((t) => [t.name, t.id]));
-        expect(byName.Lower).toBe('custom:midnight');
-        expect(byName.Upper).toBe('custom:midnight-2');
+        expect(byName.Dashed).toBe('custom:mid-night');
+        expect(byName.Spaced).toBe('custom:mid-night-2');
         for (const id of Object.values(byName)) {
             expect(id, id).toMatch(/^custom:[a-z0-9][a-z0-9._-]{0,63}$/);
         }

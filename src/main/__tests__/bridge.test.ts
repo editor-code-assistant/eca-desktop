@@ -109,6 +109,7 @@ interface FakeSession {
         clearUnread: ReturnType<typeof vi.fn>;
         markUnread: ReturnType<typeof vi.fn>;
         getCacheableChats: () => unknown[];
+        staleCachedIds: () => string[];
         dropStaleCachedEntries: () => string[];
         addServerKnownEntries: ReturnType<typeof vi.fn>;
         hasEntry: () => boolean;
@@ -147,6 +148,7 @@ function makeFakeSession(id = 's-1'): FakeSession {
             clearUnread: vi.fn(),
             markUnread: vi.fn(),
             getCacheableChats: () => [],
+            staleCachedIds: () => [],
             dropStaleCachedEntries: () => [],
             addServerKnownEntries: vi.fn(),
             hasEntry: () => false,
