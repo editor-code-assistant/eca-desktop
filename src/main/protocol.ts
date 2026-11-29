@@ -394,6 +394,26 @@ export interface ProvidersResult {
     [key: string]: unknown;
 }
 
+// ── Audio (voice dictation) ──
+
+/** `audio/transcribe`: a recording the webview made, to put in the prompt. */
+export interface AudioTranscribeParams {
+    requestId?: string;
+    chatId?: string;
+    /** The chat's model, whose provider transcribes. */
+    model?: string;
+    /** The recording, base64-encoded. */
+    audio: string;
+    mimeType: string;
+    language?: string;
+}
+
+export interface AudioTranscribeResult {
+    text: string;
+    provider: string;
+    model?: string;
+}
+
 // ── $/progress (server → client) ──
 //
 // Notification emitted by the ECA server while background initialization
@@ -577,6 +597,7 @@ export type IpcMessageType =
     | 'providers/login'
     | 'providers/loginInput'
     | 'providers/logout'
+    | 'audio/transcribe'
     | 'jobs/list'
     | 'jobs/readOutput'
     | 'jobs/kill'

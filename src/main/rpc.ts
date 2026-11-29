@@ -30,6 +30,7 @@ import type {
     ToolServerRemovedParams,
     ConfigUpdatedParams,
     ProvidersRequestParams, ProvidersResult,
+    AudioTranscribeParams, AudioTranscribeResult,
     JobsListParams, JobsResult,
     JobsReadOutputParams,
     JobsKillParams,
@@ -109,6 +110,10 @@ export const providersLogin = new rpc.RequestType<ProvidersRequestParams, Provid
 export const providersLoginInput = new rpc.RequestType<ProvidersRequestParams, ProvidersResult, void>('providers/loginInput');
 export const providersLogout = new rpc.RequestType<ProvidersRequestParams, ProvidersResult, void>('providers/logout');
 export const providersUpdated = new rpc.NotificationType<ProvidersResult>('providers/updated');
+
+// ── Audio (voice dictation) ──
+
+export const audioTranscribe = new rpc.RequestType<AudioTranscribeParams, AudioTranscribeResult, void>('audio/transcribe');
 
 // ── Progress ──
 //

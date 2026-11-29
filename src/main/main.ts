@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell, systemPreferences } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import path from 'path';
 import * as fs from 'fs';
@@ -10,6 +10,7 @@ import { getLogStore } from './log-store';
 import { createMenu } from './menu';
 import { NotificationCenter } from './notifications';
 import { OnboardingServer } from './onboarding';
+import { isPermissionAllowed } from './permissions';
 import { setupAutoUpdater } from './updater';
 import { SessionManager } from './session-manager';
 import { SessionStore } from './session-store';
@@ -170,12 +171,23 @@ async function main(): Promise<void> {
 
   await app.whenReady();
 
-  // Deny every permission request by default (notifications, media,
-  // geolocation, etc.). The ECA desktop app has no legitimate need for
-  // any of these; silently-granted permissions are a common Electron
-  // foot-gun. Audit finding H2.
-  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false);
+  // Deny every permission request (notifications, camera, geolocation,
+  // etc.) but the microphone for the main window's page, which records
+  // voice dictation (see permissions.ts); silently-granted permissions
+  // are a common Electron foot-gun. Audit finding H2. Set before any
+  // window exists: until the main one does, everything is denied.
+  let mainWebContentsId: number | null = null;
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (!isPermissionAllowed(permission, details, webContents.id === mainWebContentsId)) {
+      callback(false);
+      return;
+    }
+    // macOS asks the user once; denied there, the webview tells them.
+    if (process.platform === 'darwin') {
+      systemPreferences.askForMediaAccess('microphone').then(callback, () => callback(false));
+      return;
+    }
+    callback(true);
   });
 
   // Inject a Content-Security-Policy header for loaded resources — the
@@ -275,6 +287,7 @@ async function main(): Promise<void> {
   }
 
   const mainWindow = createWindow(windowBackground());
+  mainWebContentsId = mainWindow.webContents.id;
   themedWindow = mainWindow;
 
   sendThemes = () => {

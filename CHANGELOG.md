@@ -110,6 +110,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it shows, the subheader no longer tells the speed of the last
   response, until the next turn starts. On servers supporting it
   (ECA 0.175.1+), via eca-webview bump.
+- Voice dictation: the mic next to Send records your prompt and the
+  chat model's provider transcribes it into the prompt, unsent, to
+  review first. Click to record and again to transcribe, or hold it
+  while you speak; Esc discards. Shown for models whose provider
+  transcribes with your login or key (ECA 0.176.0+), via eca-webview
+  bump. macOS asks once for the microphone; Flatpak gets PulseAudio.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.

@@ -9,6 +9,9 @@
     -->
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
+    <!-- The microphone, for voice dictation (with NSMicrophoneUsageDescription). -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
     <!-- TODO: verify after notarization roundtrip -->
     <!-- Removed: allow-unsigned-executable-memory, disable-library-validation,
          allow-dyld-environment-variables. These weaken the hardened runtime

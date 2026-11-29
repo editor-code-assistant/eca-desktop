@@ -416,6 +416,22 @@ describe('bridge', () => {
             expect(s2.chatState.replayChats).toHaveBeenCalledOnce();
             expect(s2.chatState.rehydrate).not.toHaveBeenCalled();
         });
+
+        it('tells the webview on webview/ready that it records dictation itself', async () => {
+            const s1 = makeFakeSession('s-1');
+            const sessionManager = makeFakeSessionManager([s1]);
+            sessionManager.activeSessionId = 's-1';
+            const mainWindow = makeFakeMainWindow(1);
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            createBridge(mainWindow as any, sessionManager as any);
+
+            await ipcHandlers.get('webview-message')!({ sender: { id: 1 } }, { type: 'webview/ready', data: {} });
+
+            expect(mainWindow.webContents.send).toHaveBeenCalledWith('server-message', {
+                type: 'editor/capabilities',
+                data: { dictation: { recorder: 'webview' } },
+            });
+        });
     });
 
     describe('createBridge return value', () => {

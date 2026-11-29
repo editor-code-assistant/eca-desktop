@@ -99,6 +99,9 @@ function hasRunningJobs(sessionId: string): boolean {
  * once we've verified Electron 33+ `WebFrameMain` semantics. See the
  * code-review H-2 finding for the rationale.
  */
+/** Sent as `editor/capabilities` on `webview/ready`. */
+export const DESKTOP_CAPABILITIES = { dictation: { recorder: 'webview' } } as const;
+
 function isTrustedSender(event: IpcMainEvent, mainWindow: BrowserWindow): boolean {
     if (mainWindow.isDestroyed()) return false;
     const senderId = event.sender.id;
@@ -992,6 +995,10 @@ export function createBridge(
         // already in the rehydration cache replayed below, and flushing
         // them here would double-apply them.
         discardPendingContentEvents();
+        // What the window can do for the webview: it records the
+        // microphone itself for voice dictation (see the permission
+        // handler in main.ts), and `audio/transcribe` is routed.
+        sendToRenderer('editor/capabilities', DESKTOP_CAPABILITIES);
         sendSessionContext(session);
         // The webview holds the opened chats of every workspace (switching
         // to one doesn't open it again): replay the other workspaces'

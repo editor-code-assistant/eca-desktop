@@ -327,6 +327,10 @@ const routes: Record<string, RouteHandler> = {
 
     'providers/logout': (ctx, data) => forwardRequest(ctx, 'providers/logout', rpcTypes.providersLogout, data),
 
+    // ── Audio (voice dictation: the webview records, the server transcribes) ──
+
+    'audio/transcribe': (ctx, data) => forwardRequest(ctx, 'audio/transcribe', rpcTypes.audioTranscribe, data),
+
     // ── Background Jobs ──
 
     'jobs/list': async (ctx, data) => {

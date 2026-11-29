@@ -24,6 +24,9 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    # Shown when macOS asks for the microphone, which voice dictation records.
+    NSMicrophoneUsageDescription: ECA records your voice when you dictate a prompt, to turn it into text.
 
 linux:
   # Multi-size set (16-512px) generated from resources/icon.png; the
@@ -58,6 +61,8 @@ flatpak:
     - --socket=wayland
     - --socket=x11
     - --device=dri
+    # The microphone, for voice dictation.
+    - --socket=pulseaudio
     # ECA server download/auto-update, LLM providers, MCP servers.
     - --share=network
     # Project files + the managed server binary in ~/.eca-desktop and

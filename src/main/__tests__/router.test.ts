@@ -501,4 +501,39 @@ describe('router.dispatch', () => {
             warn.mockRestore();
         });
     });
+
+    describe('audio/transcribe', () => {
+        const recording = { chatId: 'c-1', model: 'openai/gpt-5', audio: 'UklGRg==', mimeType: 'audio/wav', requestId: 'r-1' };
+
+        it('sends the recording to the server and the transcript back to the webview', async () => {
+            const { ctx, conn, sendToRenderer } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ text: 'Refactor the login handler.', provider: 'openai' });
+
+            await dispatch(ctx, { type: 'audio/transcribe', data: recording });
+
+            expect(conn.sendRequest).toHaveBeenCalledWith(
+                expect.objectContaining({ method: 'audio/transcribe' }),
+                recording,
+            );
+            expect(sendToRenderer).toHaveBeenCalledWith('audio/transcribe', {
+                text: 'Refactor the login handler.',
+                provider: 'openai',
+                requestId: 'r-1',
+            });
+        });
+
+        it('answers the server error the user should see', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const { ctx, conn, sendToRenderer } = makeCtx();
+            conn.sendRequest.mockRejectedValue(new Error('Your anthropic login can\'t transcribe audio.'));
+
+            await dispatch(ctx, { type: 'audio/transcribe', data: recording });
+
+            expect(sendToRenderer).toHaveBeenCalledWith('audio/transcribe', {
+                requestId: 'r-1',
+                error: { code: 'rpc_error', message: 'Your anthropic login can\'t transcribe audio.' },
+            });
+            warn.mockRestore();
+        });
+    });
 });
