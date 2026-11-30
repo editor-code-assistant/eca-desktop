@@ -417,42 +417,57 @@ const routes: Record<string, RouteHandler> = {
 };
 
 // Messages that need no ECA server at all — the global config file
-// (Settings › Config file): served even without a workspace, and never
-// worth waking a sleeping one for.
+// (Settings › Config file) and saving the chat's images: served even
+// without a workspace, and never worth waking a sleeping one for.
+interface LocalRouteContext {
+    sendToRenderer: SendFn;
+    mainWindow: BrowserWindow;
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-type LocalRouteHandler = (sendToRenderer: SendFn, data: Record<string, any>) => void;
+type LocalRouteHandler = (ctx: LocalRouteContext, data: Record<string, any>) => Promise<void> | void;
 
 const localRoutes: Record<string, LocalRouteHandler> = {
     'editor/openGlobalConfig': () => {
         editorActions.openGlobalConfig();
     },
 
-    'editor/readGlobalConfig': (sendToRenderer, data) => {
+    'editor/readGlobalConfig': (ctx, data) => {
         const result = editorActions.readGlobalConfig();
-        sendToRenderer('editor/readGlobalConfig', {
+        ctx.sendToRenderer('editor/readGlobalConfig', {
             ...result,
             requestId: data.requestId,
         });
     },
 
-    'editor/writeGlobalConfig': (sendToRenderer, data) => {
+    'editor/writeGlobalConfig': (ctx, data) => {
         const result = editorActions.writeGlobalConfig({
             contents: (data.contents as string) ?? '',
         });
-        sendToRenderer('editor/writeGlobalConfig', {
+        ctx.sendToRenderer('editor/writeGlobalConfig', {
             ...result,
             requestId: data.requestId,
         });
     },
+
+    // An image of the chat, e.g. the one `view_image` read: the chat still
+    // shows it once its workspace sleeps.
+    'editor/saveImage': (ctx, data) => editorActions.saveImage(ctx.mainWindow, {
+        base64: data.base64 as string,
+        mediaType: data.mediaType as string,
+        defaultName: data.defaultName as string | undefined,
+    }),
 };
 
 // ── Public API ──
 
 /** Handles a server-independent message; false when it isn't one. */
-export function dispatchLocal(sendToRenderer: SendFn, message: IpcMessage): boolean {
+export function dispatchLocal(ctx: LocalRouteContext, message: IpcMessage): boolean {
     const handler = localRoutes[message.type];
     if (!handler) return false;
-    handler(sendToRenderer, message.data || {});
+    Promise.resolve(handler(ctx, message.data || {})).catch((err: unknown) => {
+        console.error(`[Router] Error handling ${message.type}:`, err);
+    });
     return true;
 }
 
@@ -471,4 +486,4 @@ export async function dispatch(ctx: RouteContext, message: IpcMessage): Promise<
     return true;
 }
 
-export type { RouteContext };
+export type { RouteContext, LocalRouteContext };

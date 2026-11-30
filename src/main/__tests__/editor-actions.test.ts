@@ -3,19 +3,22 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-// Mock electron — editor-actions imports `shell` at the top level.
-// The open path + dialog surfaces aren't exercised in these unit tests, but
-// the import must succeed.
-vi.mock('electron', () => ({
-    BrowserWindow: vi.fn(),
+// Mock electron — editor-actions imports `app`, `dialog` and `shell` at the
+// top level. Only the image save exercises the dialogs.
+const electronMock = vi.hoisted(() => ({
+    app: {
+        getPath: vi.fn((_name: string) => '/downloads'),
+    },
     dialog: {
-        showSaveDialog: vi.fn(async () => ({ canceled: true })),
+        showSaveDialog: vi.fn(async (..._args: unknown[]): Promise<{ canceled: boolean; filePath?: string }> => ({ canceled: true })),
+        showMessageBox: vi.fn(async (..._args: unknown[]) => ({ response: 0 })),
     },
     shell: {
         openPath: vi.fn(async () => ''),
         openExternal: vi.fn(async () => {}),
     },
 }));
+vi.mock('electron', () => ({ BrowserWindow: vi.fn(), ...electronMock }));
 
 describe('getGlobalConfigPath', () => {
     const origEnv = { ...process.env };
@@ -210,5 +213,124 @@ describe('readGlobalConfig / writeGlobalConfig / openGlobalConfig', () => {
         const { openGlobalConfig } = await loadActions();
         openGlobalConfig();
         expect(fs.readFileSync(configPath, 'utf-8')).toBe('{"keepme":1}');
+    });
+});
+
+describe('saveImage', () => {
+    // A PNG signature and a few bytes: what matters is they come back as is.
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10]);
+    const base64 = bytes.toString('base64');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win = { id: 'main-window' } as any;
+    const { showSaveDialog, showMessageBox } = electronMock.dialog;
+    let tmpDir: string;
+    let downloads: string;
+
+    beforeEach(() => {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eca-image-test-'));
+        downloads = path.join(tmpDir, 'Downloads');
+        fs.mkdirSync(downloads);
+        electronMock.app.getPath.mockReturnValue(downloads);
+        showSaveDialog.mockReset();
+        showMessageBox.mockClear();
+        // Fresh module: no image saved yet in this "run".
+        vi.resetModules();
+    });
+
+    afterEach(() => {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    async function loadActions() {
+        return await import('../editor-actions');
+    }
+
+    function pick(filePath: string) {
+        showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath });
+    }
+
+    it('writes the image bytes where the user picked, suggesting its name in Downloads', async () => {
+        const target = path.join(tmpDir, 'shot.png');
+        pick(target);
+        const { saveImage } = await loadActions();
+
+        await saveImage(win, { base64, mediaType: 'image/png', defaultName: 'eca-image-20250101-120000.png' });
+
+        expect(showSaveDialog).toHaveBeenCalledWith(win, {
+            title: 'Save Image',
+            defaultPath: path.join(downloads, 'eca-image-20250101-120000.png'),
+            filters: [
+                { name: 'PNG image', extensions: ['png'] },
+                { name: 'All Files', extensions: ['*'] },
+            ],
+        });
+        expect(fs.readFileSync(target)).toEqual(bytes);
+    });
+
+    it('starts the next save where the last image was saved', async () => {
+        const folder = path.join(tmpDir, 'assets');
+        fs.mkdirSync(folder);
+        pick(path.join(folder, 'one.png'));
+        const { saveImage } = await loadActions();
+        await saveImage(win, { base64, mediaType: 'image/png', defaultName: 'one.png' });
+
+        showSaveDialog.mockResolvedValueOnce({ canceled: true });
+        await saveImage(win, { base64, mediaType: 'image/jpeg', defaultName: 'two.jpg' });
+
+        const [, options] = showSaveDialog.mock.calls[1] as [unknown, { defaultPath: string }];
+        expect(options.defaultPath).toBe(path.join(folder, 'two.jpg'));
+    });
+
+    it('writes nothing when the dialog is cancelled', async () => {
+        showSaveDialog.mockResolvedValueOnce({ canceled: true });
+        const { saveImage } = await loadActions();
+
+        await saveImage(win, { base64, mediaType: 'image/png', defaultName: 'eca-image.png' });
+
+        expect(fs.readdirSync(downloads)).toEqual([]);
+        expect(showMessageBox).not.toHaveBeenCalled();
+    });
+
+    it('suggests a plain file name, never a path', async () => {
+        showSaveDialog.mockResolvedValue({ canceled: true });
+        const { saveImage } = await loadActions();
+
+        await saveImage(win, { base64, mediaType: 'image/png', defaultName: '../../etc/passwd' });
+        await saveImage(win, { base64, mediaType: 'image/png', defaultName: '..\\..\\evil shot?.png' });
+        await saveImage(win, { base64, mediaType: 'image/gif', defaultName: '..' });
+
+        const suggested = showSaveDialog.mock.calls.map((call) => (call[1] as { defaultPath: string }).defaultPath);
+        expect(suggested).toEqual([
+            path.join(downloads, 'passwd'),
+            path.join(downloads, 'evil_shot_.png'),
+            path.join(downloads, 'eca-image.gif'),
+        ]);
+    });
+
+    it('refuses what is not an image, without asking', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { saveImage } = await loadActions();
+
+        await saveImage(win, { base64, mediaType: 'text/html', defaultName: 'page.html' });
+        await saveImage(win, { base64: '', mediaType: 'image/png', defaultName: 'empty.png' });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await saveImage(win, { base64: 42 as any, mediaType: 'image/png' });
+
+        expect(showSaveDialog).not.toHaveBeenCalled();
+        warn.mockRestore();
+    });
+
+    it('tells the user when the file can\'t be written', async () => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+        pick(path.join(tmpDir, 'missing-folder', 'shot.png'));
+        const { saveImage } = await loadActions();
+
+        await saveImage(win, { base64, mediaType: 'image/png', defaultName: 'shot.png' });
+
+        expect(showMessageBox).toHaveBeenCalledWith(win, expect.objectContaining({
+            type: 'error',
+            message: 'Couldn\'t save the image',
+        }));
+        error.mockRestore();
     });
 });

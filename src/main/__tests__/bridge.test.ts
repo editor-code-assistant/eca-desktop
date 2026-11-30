@@ -25,7 +25,7 @@ vi.mock('electron', () => ({
 // Stub the router so we can tell when it was called without actually
 // exercising a real JSON-RPC connection.
 const dispatchMock = vi.hoisted(() => vi.fn(async () => true));
-const dispatchLocalMock = vi.hoisted(() => vi.fn((_send: unknown, message: { type: string }) => message.type === 'editor/readGlobalConfig'));
+const dispatchLocalMock = vi.hoisted(() => vi.fn((_ctx: unknown, message: { type: string }) => ['editor/readGlobalConfig', 'editor/saveImage'].includes(message.type)));
 vi.mock('../router', () => ({ dispatch: dispatchMock, dispatchLocal: dispatchLocalMock }));
 
 // log-store: the Logs tab handlers reach for this; keep it trivial.
@@ -417,7 +417,7 @@ describe('bridge', () => {
             expect(s2.chatState.rehydrate).not.toHaveBeenCalled();
         });
 
-        it('tells the webview on webview/ready that it records dictation itself', async () => {
+        it('tells the webview on webview/ready that it records dictation itself and saves images', async () => {
             const s1 = makeFakeSession('s-1');
             const sessionManager = makeFakeSessionManager([s1]);
             sessionManager.activeSessionId = 's-1';
@@ -429,7 +429,7 @@ describe('bridge', () => {
 
             expect(mainWindow.webContents.send).toHaveBeenCalledWith('server-message', {
                 type: 'editor/capabilities',
-                data: { dictation: { recorder: 'webview' } },
+                data: { dictation: { recorder: 'webview' }, saveImage: true },
             });
         });
     });
@@ -735,7 +735,21 @@ describe('bridge', () => {
 
             await handler(trusted, { type: 'editor/readGlobalConfig', data: { requestId: 'c-1' } });
 
-            expect(dispatchLocalMock).toHaveBeenCalledWith(expect.any(Function), { type: 'editor/readGlobalConfig', data: { requestId: 'c-1' } });
+            expect(dispatchLocalMock).toHaveBeenCalledWith(
+                expect.objectContaining({ sendToRenderer: expect.any(Function) }),
+                { type: 'editor/readGlobalConfig', data: { requestId: 'c-1' } },
+            );
+            expect(wake).not.toHaveBeenCalled();
+            expect(dispatchMock).not.toHaveBeenCalled();
+        });
+
+        it('saves an image of a sleeping workspace\'s chat from the main window, without waking it', async () => {
+            const { mainWindow, wake, handler } = setupAsleep();
+            const data = { base64: 'iVBORw0KGgo=', mediaType: 'image/png', defaultName: 'eca-image.png' };
+
+            await handler(trusted, { type: 'editor/saveImage', data });
+
+            expect(dispatchLocalMock).toHaveBeenCalledWith({ sendToRenderer: expect.any(Function), mainWindow }, { type: 'editor/saveImage', data });
             expect(wake).not.toHaveBeenCalled();
             expect(dispatchMock).not.toHaveBeenCalled();
         });

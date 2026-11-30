@@ -99,8 +99,12 @@ function hasRunningJobs(sessionId: string): boolean {
  * once we've verified Electron 33+ `WebFrameMain` semantics. See the
  * code-review H-2 finding for the rationale.
  */
-/** Sent as `editor/capabilities` on `webview/ready`. */
-export const DESKTOP_CAPABILITIES = { dictation: { recorder: 'webview' } } as const;
+/**
+ * Sent as `editor/capabilities` on `webview/ready`: the window records the
+ * microphone for dictation itself, and saves the chat's images to files
+ * (`editor/saveImage`).
+ */
+export const DESKTOP_CAPABILITIES = { dictation: { recorder: 'webview' }, saveImage: true } as const;
 
 function isTrustedSender(event: IpcMainEvent, mainWindow: BrowserWindow): boolean {
     if (mainWindow.isDestroyed()) return false;
@@ -896,8 +900,8 @@ export function createBridge(
             }
             return;
         }
-        // The global config file needs no server either.
-        if (dispatchLocal(sendToRenderer, message)) return;
+        // The global config file and saving images need no server either.
+        if (dispatchLocal({ sendToRenderer, mainWindow }, message)) return;
 
         // Route chat-scoped messages to the session that OWNS the chat,
         // falling back to the active session (covers brand-new chats whose
@@ -997,7 +1001,8 @@ export function createBridge(
         discardPendingContentEvents();
         // What the window can do for the webview: it records the
         // microphone itself for voice dictation (see the permission
-        // handler in main.ts), and `audio/transcribe` is routed.
+        // handler in main.ts), and `audio/transcribe` is routed; it saves
+        // the chat's images (`editor/saveImage`, a local route).
         sendToRenderer('editor/capabilities', DESKTOP_CAPABILITIES);
         sendSessionContext(session);
         // The webview holds the opened chats of every workspace (switching

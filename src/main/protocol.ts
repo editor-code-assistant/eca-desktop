@@ -490,6 +490,15 @@ export interface EditorSaveClipboardImageData {
     requestId: string;
 }
 
+/** `editor/saveImage`: save an image of the chat to a file the user picks. */
+export interface EditorSaveImageData {
+    /** The image bytes, base64-encoded (no `data:` prefix). */
+    base64: string;
+    mediaType: string;
+    /** The file name to suggest, e.g. `eca-image-20250101-120000.png`. */
+    defaultName?: string;
+}
+
 export interface EditorSaveClipboardImageResult {
     requestId: string;
     path: string;
@@ -606,6 +615,7 @@ export type IpcMessageType =
     | 'editor/readInput'
     | 'editor/saveFile'
     | 'editor/saveClipboardImage'
+    | 'editor/saveImage'
     | 'editor/toggleSidebar'
     | 'editor/openGlobalConfig'
     | 'editor/readGlobalConfig'

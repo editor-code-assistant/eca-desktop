@@ -116,6 +116,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while you speak; Esc discards. Shown for models whose provider
   transcribes with your login or key (ECA 0.176.0+), via eca-webview
   bump. macOS asks once for the microphone; Flatpak gets PulseAudio.
+- The chat shows images: the one the agent looked at with `view_image`
+  right after its tool call, images MCP tools return and generated
+  ones, in subagents too, and the screenshots you pasted when a chat
+  is opened again. They start compact (at most 300px tall) under a
+  header telling their format, size and weight; click one (or Enter)
+  to expand it to the chat's width and back, zoom it with − / + (or
+  the keys), and save it with the save button (S), which asks where,
+  starting in Downloads, then in the last folder used. Via eca-webview
+  bump; they used to be dropped.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.

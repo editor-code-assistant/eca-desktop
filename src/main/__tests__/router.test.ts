@@ -14,6 +14,7 @@ const editorActionsMock = vi.hoisted(() => ({
     openUrl: vi.fn(),
     saveFile: vi.fn(async () => {}),
     saveClipboardImage: vi.fn(() => null),
+    saveImage: vi.fn(async () => {}),
     openGlobalConfig: vi.fn(),
     readGlobalConfig: vi.fn(() => ({ contents: '', path: '/p', exists: false })),
     writeGlobalConfig: vi.fn(() => ({ ok: true, path: '/p' })),
@@ -234,21 +235,49 @@ describe('router.dispatch', () => {
     });
 
     describe('dispatchLocal (no server needed)', () => {
+        function makeLocalCtx() {
+            const sendToRenderer = vi.fn();
+            const mainWindow = { isDestroyed: () => false };
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            return { ctx: { sendToRenderer, mainWindow: mainWindow as any }, sendToRenderer, mainWindow };
+        }
+
         it('reads and writes the global config file without any connection', () => {
-            const send = vi.fn();
-            expect(dispatchLocal(send, { type: 'editor/readGlobalConfig' as never, data: { requestId: 'r-1' } })).toBe(true);
+            const { ctx, sendToRenderer: send } = makeLocalCtx();
+            expect(dispatchLocal(ctx, { type: 'editor/readGlobalConfig' as never, data: { requestId: 'r-1' } })).toBe(true);
             expect(send).toHaveBeenCalledWith('editor/readGlobalConfig', { contents: '', path: '/p', exists: false, requestId: 'r-1' });
 
-            expect(dispatchLocal(send, { type: 'editor/writeGlobalConfig' as never, data: { requestId: 'r-2', contents: '{}' } })).toBe(true);
+            expect(dispatchLocal(ctx, { type: 'editor/writeGlobalConfig' as never, data: { requestId: 'r-2', contents: '{}' } })).toBe(true);
             expect(editorActionsMock.writeGlobalConfig).toHaveBeenCalledWith({ contents: '{}' });
             expect(send).toHaveBeenCalledWith('editor/writeGlobalConfig', { ok: true, path: '/p', requestId: 'r-2' });
 
-            expect(dispatchLocal(send, { type: 'editor/openGlobalConfig' as never, data: {} })).toBe(true);
+            expect(dispatchLocal(ctx, { type: 'editor/openGlobalConfig' as never, data: {} })).toBe(true);
             expect(editorActionsMock.openGlobalConfig).toHaveBeenCalled();
         });
 
+        it('saves an image of the chat from the main window, without any connection', () => {
+            const { ctx, mainWindow } = makeLocalCtx();
+            const data = { base64: 'iVBORw0KGgo=', mediaType: 'image/png', defaultName: 'eca-image-20250101-120000.png' };
+
+            expect(dispatchLocal(ctx, { type: 'editor/saveImage', data })).toBe(true);
+
+            expect(editorActionsMock.saveImage).toHaveBeenCalledWith(mainWindow, data);
+        });
+
+        it('logs, rather than leaves unhandled, a save that fails', async () => {
+            const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+            editorActionsMock.saveImage.mockRejectedValueOnce(new Error('dialog gone'));
+            const { ctx } = makeLocalCtx();
+
+            dispatchLocal(ctx, { type: 'editor/saveImage', data: { base64: 'AA==', mediaType: 'image/png' } });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(error).toHaveBeenCalledWith('[Router] Error handling editor/saveImage:', expect.any(Error));
+            error.mockRestore();
+        });
+
         it('declines anything that needs a server', () => {
-            expect(dispatchLocal(vi.fn(), { type: 'chat/userPrompt' as never, data: {} })).toBe(false);
+            expect(dispatchLocal(makeLocalCtx().ctx, { type: 'chat/userPrompt' as never, data: {} })).toBe(false);
         });
     });
 

@@ -3,7 +3,7 @@
 // ============================================================
 
 import type { BrowserWindow} from 'electron';
-import { dialog, shell } from 'electron';
+import { app, dialog, shell } from 'electron';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,6 +21,7 @@ import type {
     EditorSaveFileData,
     EditorSaveClipboardImageData,
     EditorSaveClipboardImageResult,
+    EditorSaveImageData,
     EditorReadGlobalConfigResult,
     EditorWriteGlobalConfigData,
     EditorWriteGlobalConfigResult,
@@ -96,6 +97,78 @@ export function saveClipboardImage(data: EditorSaveClipboardImageData): EditorSa
     } catch (err) {
         console.error('[EditorActions] Failed to save clipboard image:', err);
         return null;
+    }
+}
+
+// ── Images of the chat ──
+
+// Chat images weigh a few MB at most (the server's view_image reads files
+// up to 5 MB): anything far bigger is refused rather than written.
+const MAX_SAVED_IMAGE_BYTES = 50 * 1_048_576;
+
+// Where the last image was saved in this run: the next save starts there.
+let lastImageDir: string | null = null;
+
+function imageSaveDir(): string {
+    if (lastImageDir && fs.existsSync(lastImageDir)) return lastImageDir;
+    try {
+        return app.getPath('downloads');
+    } catch {
+        return os.homedir();
+    }
+}
+
+/** The file name to suggest: no directories, only plain characters. */
+function safeImageName(name: unknown, mediaType: string): string {
+    const base = typeof name === 'string' ? path.posix.basename(name.replace(/\\/g, '/')) : '';
+    const cleaned = base.replace(/[^\w.-]/g, '_').replace(/^\.+/, '');
+    return cleaned || `eca-image.${MIME_TO_EXTENSION[mediaType] ?? 'png'}`;
+}
+
+/**
+ * Saves an image of the chat (e.g. the one `view_image` read) to a file the
+ * user picks in a save dialog, which starts where the last image was saved,
+ * else in Downloads. The bytes are written as they came.
+ */
+export async function saveImage(mainWindow: BrowserWindow, data: EditorSaveImageData): Promise<void> {
+    const mediaType = typeof data.mediaType === 'string' ? data.mediaType.toLowerCase() : '';
+    if (!/^image\/[\w.+-]+$/.test(mediaType) || typeof data.base64 !== 'string') {
+        console.warn('[EditorActions] saveImage refused — not an image:', data.mediaType);
+        return;
+    }
+    // Checked before decoding: base64 takes 4 characters per 3 bytes.
+    if (data.base64.length * 0.75 > MAX_SAVED_IMAGE_BYTES) {
+        console.warn(`[EditorActions] saveImage refused — image too large (max ${MAX_SAVED_IMAGE_BYTES} bytes)`);
+        return;
+    }
+    const bytes = Buffer.from(data.base64, 'base64');
+    if (bytes.length === 0) {
+        console.warn('[EditorActions] saveImage refused — empty image');
+        return;
+    }
+
+    const name = safeImageName(data.defaultName, mediaType);
+    const ext = path.extname(name).slice(1).toLowerCase();
+    const result = await dialog.showSaveDialog(mainWindow, {
+        title: 'Save Image',
+        defaultPath: path.join(imageSaveDir(), name),
+        filters: [
+            ...(ext ? [{ name: `${ext.toUpperCase()} image`, extensions: [ext] }] : []),
+            { name: 'All Files', extensions: ['*'] },
+        ],
+    });
+    if (result.canceled || !result.filePath) return;
+
+    try {
+        fs.writeFileSync(result.filePath, bytes);
+        lastImageDir = path.dirname(result.filePath);
+    } catch (err) {
+        console.error('[EditorActions] Failed to save image:', err);
+        await dialog.showMessageBox(mainWindow, {
+            type: 'error',
+            message: 'Couldn\'t save the image',
+            detail: (err as Error).message,
+        });
     }
 }
 
