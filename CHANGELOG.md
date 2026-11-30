@@ -191,6 +191,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifies the macOS code signature before a release can go out.
 
 ### Fixed
+- A chat with tasks no longer stacks copies of its Tasks bar, one more
+  each time the chat re-rendered (every key typed in the prompt, every
+  streamed batch), via eca-webview bump: the chat outline and the Tasks
+  bar shared a React key, so React left a stale copy behind on every
+  render. Broken since 0.17.0.
 - Reloading the window (View › Reload) no longer shows the open chats
   twice: their transcripts were replayed both when the page loaded and
   when the chat view was ready (three times in dev). Chats of the other
