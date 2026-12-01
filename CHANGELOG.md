@@ -171,6 +171,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a chat" makes it a chat of its own in the sidebar. Until then side
   questions stay out of the sidebar, as do the inline prompts of ECA's
   editor plugins. On ECA 0.157.0+, via eca-webview bump.
+- Steer or queue while ECA works: Enter steers (ECA reads it at its
+  next step) and Ctrl/⌘+Enter queues a prompt for when it finishes, or
+  the other way round (Settings › General › "While ECA works, Enter").
+  A tray above the composer shows what waits: the steer (Edit takes it
+  back, ✕ drops it) and the numbered queue, whose prompts can be edited
+  in place, reordered (drag them, or Alt+↑/↓), sent now or removed.
+  Queued prompts keep the contexts, agent and model they were queued
+  with. While ECA works the composer keeps Stop next to its send
+  button, which says Steer or Queue and whose ▾ also has "Stop and
+  send". Via eca-webview bump.
+- "+ Add context" menu: search the workspace, add files or a folder
+  from your computer (outside the workspace too) or a web page. Files
+  and folders dropped on the composer become contexts, images dropped
+  or pasted (several at once) attach with a thumbnail, and a long paste
+  (over 40 lines or 4,000 characters) becomes a "Pasted text · N lines"
+  attachment you can look at or paste inline instead, so the prompt
+  stays readable. Via eca-webview bump.
+- "Plan ready": a turn of the plan agent that went well ends with a
+  card to carry the plan out. "Implement with code" switches the chat
+  to the code agent and sends "Implement the plan above.", "Edit first"
+  puts that in the composer to add to it, "Keep planning" dismisses it.
+  Via eca-webview bump.
+- "/ Commands" in the composer lists the commands without typing "/".
+  A draft waits meanwhile: it comes back when the list closes without a
+  pick, and goes to the prompt history (↑) when a command replaced it.
+  Via eca-webview bump.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.
@@ -234,6 +260,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   back (see Prompt actions): one click on the prompt's rollback icon
   used to revert the conversation and the files at once. Via
   eca-webview bump.
+- A stopped or failed turn no longer hands over to the queued prompts:
+  the queue pauses, saying nothing is sent until you say so, until Send
+  next, a prompt's own Send, or Clear. The next prompt used to go out
+  right after the stop or the error. Via eca-webview bump.
 - Ctrl+Tab and Ctrl/⌘+1–9 follow the order chats appear in the
   sidebar; Toggle Sidebar (Ctrl/⌘+B) opens a drawer on narrow windows.
   "Toggle Inner Sidebar" and "Open Settings Page" are gone from the menu.
@@ -256,6 +286,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the context % (the top bar's usage shows it), then the counts of the
   tabs not shown; what waits for an approval always shows, the other
   counts giving way to it. Via eca-webview bump.
+- ⌘+Enter queues a prompt on macOS too: only Ctrl+Enter did, ⌘+Enter
+  steered. Via eca-webview bump.
+- Clicking Stop, the send button or a composer pill while typing
+  sometimes did nothing: the prompt losing focus redrew the button's
+  icon between the press and the release, so the click got lost. Via
+  eca-webview bump.
+- Keys stay with what's open: picking a command from the "/" list with
+  Enter no longer sends or steers it right away (via eca-webview bump),
+  and in a menu opened from the composer (agent, model, the send ▾) Esc
+  no longer also stops ECA, nor Enter also sends the draft.
+- All the images pasted at once attach (only the first did), and two
+  requests to the app made in the same millisecond, like those two
+  images, no longer get the same answer. Partly via eca-webview bump.
 - Clear messages (Ctrl/Cmd+Shift+K, the palette, the chat menu) clears
   the chat on the server too, after asking: it only emptied the screen,
   so the agent kept the whole conversation (and the tool calls you
