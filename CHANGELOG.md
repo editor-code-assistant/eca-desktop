@@ -146,6 +146,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Markdown. Via eca-webview bump; they used to be dropped.
 - Flags have a name: adding one asks what to call it (Esc cancels), so
   checkpoints can be told apart. Via eca-webview bump.
+- Prompt actions: hover a prompt (or Tab to it) for Copy, Edit, Fork,
+  Rollback ▾ and Add flag. Rollback rolls back to before the prompt:
+  the conversation and files, the conversation only, or the files only.
+  It asks first, listing the files that go back with their +/− lines,
+  warning that what the agent's commands changed stays (only edits made
+  through ECA's file tools come back) and offering to fork instead. A
+  rolled-back conversation puts the prompt back in the composer. Via
+  eca-webview bump.
+- Edit a prompt in place: Send (Ctrl/⌘+Enter) replaces it and
+  everything after it, leaving the files as they are unless "Also
+  restore N files changed since" is ticked; Esc cancels. Via
+  eca-webview bump.
+- Fork from any prompt: a copy of the chat up to that prompt appears in
+  the sidebar while you stay in this chat. Via eca-webview bump.
+- Each turn that edited files ends with "Edited N files +a −d ·
+  Review": Review opens the side panel's Changes on that turn only
+  ("Whole chat" goes back). Via eca-webview bump.
+- Ask aside: the composer's "Ask aside" asks a side question about the
+  chat, answered in the side panel's new Aside tab, even while the chat
+  is working, and kept out of the chat's history. Follow-ups continue
+  it, a command or edit it wants to run gets approved or rejected right
+  there (the tab and the composer's button show it waits), and "Open as
+  a chat" makes it a chat of its own in the sidebar. Until then side
+  questions stay out of the sidebar, as do the inline prompts of ECA's
+  editor plugins. On ECA 0.157.0+, via eca-webview bump.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.
@@ -205,6 +230,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer needs a running server for app preferences.
 - Ctrl/⌘+W no longer deletes the current chat (#9): deleting goes
   through the chat menu, with undo or a confirmation.
+- Rolling back to a prompt asks first and lets you choose what goes
+  back (see Prompt actions): one click on the prompt's rollback icon
+  used to revert the conversation and the files at once. Via
+  eca-webview bump.
 - Ctrl+Tab and Ctrl/⌘+1–9 follow the order chats appear in the
   sidebar; Toggle Sidebar (Ctrl/⌘+B) opens a drawer on narrow windows.
   "Toggle Inner Sidebar" and "Open Settings Page" are gone from the menu.
@@ -221,6 +250,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifies the macOS code signature before a release can go out.
 
 ### Fixed
+- The side panel's tabs fit a narrow panel, its default 380px width
+  included: with a changes count, the task progress and the context use
+  showing, the Context tab got cut off. A narrow panel now leaves out
+  the context % (the top bar's usage shows it), then the counts of the
+  tabs not shown; what waits for an approval always shows, the other
+  counts giving way to it. Via eca-webview bump.
 - Clear messages (Ctrl/Cmd+Shift+K, the palette, the chat menu) clears
   the chat on the server too, after asking: it only emptied the screen,
   so the agent kept the whole conversation (and the tool calls you
