@@ -141,13 +141,19 @@ Make sure that you have the `eca-webview` submodule cloned:
 git clone --recursive https://github.com/editor-code-assistant/eca-desktop.git
 cd eca-desktop
 npm install
+npm install --prefix eca-webview
 ```
 
 If you already cloned without `--recursive`:
 
 ```bash
 git submodule update --init --recursive
+npm install --prefix eca-webview
 ```
+
+The webview has its own dependencies: `npm run dev` and `npm run dev:webview`
+start its Vite dev server, which needs them installed (`npm run build` installs
+them itself).
 
 ### Run locally
 
