@@ -125,6 +125,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the keys), and save it with the save button (S), which asks where,
   starting in Downloads, then in the last folder used. Via eca-webview
   bump; they used to be dropped.
+- Copy buttons on answers and code blocks: hover an answer for Copy;
+  code blocks get a header with their language and a Copy button. Code
+  highlighting follows the theme, so light themes get a light code
+  block (it was always dark). Via eca-webview bump.
+- A turn that fails shows an error card instead of a line of amber
+  text: what happened (rate limited, network, authentication, context
+  too long…), Retry, View logs, and "Compact the chat" when the
+  conversation outgrew the model. Retry sends the failed prompt again
+  after taking the failed attempt out of the conversation (files stay as
+  they are), so the model doesn't get the prompt twice. Via eca-webview
+  bump.
+- What the ECA server asks to show now shows: a config that doesn't
+  parse, an unknown config key, a module that failed to load or an API
+  warning pop up as a toast naming the workspace, with View logs; they
+  used to be dropped. Those that come while the window is still loading
+  wait for it.
+- Answers that used web search list the pages they used as numbered
+  chips under the answer (they open in the browser), and in exported
+  Markdown. Via eca-webview bump; they used to be dropped.
+- Flags have a name: adding one asks what to call it (Esc cancels), so
+  checkpoints can be told apart. Via eca-webview bump.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.
@@ -200,6 +221,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifies the macOS code signature before a release can go out.
 
 ### Fixed
+- Clear messages (Ctrl/Cmd+Shift+K, the palette, the chat menu) clears
+  the chat on the server too, after asking: it only emptied the screen,
+  so the agent kept the whole conversation (and the tool calls you
+  approved with "remember") and reopening the chat brought the messages
+  back.
+- Copy buttons work (#20): Settings › Config file › Copy path, a
+  message's Copy and the error page's Copy Error did nothing, because
+  the window refused every clipboard write.
+- The Tasks bar shows all the tasks (#21): the open list stopped after
+  about ten. It now drops over the chat instead of pushing it down, and
+  closes with Esc or a click elsewhere. Via eca-webview bump.
 - A chat with tasks no longer stacks copies of its Tasks bar, one more
   each time the chat re-rendered (every key typed in the prompt, every
   streamed batch), via eca-webview bump: the chat outline and the Tasks
