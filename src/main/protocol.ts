@@ -167,6 +167,22 @@ export interface ChatForkParams {
     [key: string]: unknown;
 }
 
+/** `chat/fork` answer: the new chat (absent when `contentId` matched nothing). */
+export interface ChatForkResponse {
+    chatId?: string;
+}
+
+/**
+ * `chat/inlinePrompt`: a prompt in a client-minted chat; with `sourceChatId`
+ * a new one starts as a fork of that chat's history (not replayed).
+ */
+export interface ChatInlinePromptParams {
+    chatId: string;
+    sourceChatId?: string;
+    message: string;
+    [key: string]: unknown;
+}
+
 export interface ChatUpdateParams {
     chatId: string;
     [key: string]: unknown;
@@ -187,6 +203,8 @@ export interface ChatSummary {
     updatedAt?: number;
     model?: string;
     messageCount: number;
+    /** `inline` for chats made by `chat/inlinePrompt` (side questions, editors' inline prompts). */
+    kind?: 'inline';
 }
 
 export interface ChatListResponse {
@@ -595,6 +613,7 @@ export type IpcMessageType =
     | 'chat/addFlag'
     | 'chat/removeFlag'
     | 'chat/fork'
+    | 'chat/inlinePrompt'
     | 'chat/update'
     | 'chat/list'
     | 'chat/open'

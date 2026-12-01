@@ -614,6 +614,11 @@ export function createBridge(
 
                 // Only add sidebar entry and change selection for non-subagent chats
                 if (!session.chatState.isSubagent(params.chatId)) {
+                    // A fork opens in the background: listed, never
+                    // selected (the user stays where they are). A side
+                    // question isn't even listed (see markAside).
+                    const background = session.chatState.isAside(params.chatId)
+                        || (!session.chatState.hasEntry(params.chatId) && session.chatState.takeBackgroundOpen());
                     session.chatState.addOrUpdateEntry(params.chatId, {
                         title: params.title ?? 'New Chat',
                         status: params.status ?? 'idle',
@@ -627,10 +632,10 @@ export function createBridge(
                     // workspace's selection if it had none (new chat).
                     const isActive = session.id === sessionManager.activeSessionId;
                     const selected = session.chatState.selectedChatId;
-                    if (isActive || !selected || selected === PENDING_CHAT_ID) {
+                    if (!background && (isActive || !selected || selected === PENDING_CHAT_ID)) {
                         session.chatState.selectedChatId = params.chatId;
                     }
-                    if (isActive) session.chatState.clearUnread(params.chatId);
+                    if (isActive && !background) session.chatState.clearUnread(params.chatId);
                     sendChatListUpdate();
                 }
             }
@@ -649,8 +654,12 @@ export function createBridge(
                 // Finished while the user was looking elsewhere → unread.
                 const viewing = session.id === sessionManager.activeSessionId
                     && session.chatState.selectedChatId === params.chatId;
-                if (!viewing) session.chatState.markUnread(params.chatId);
-                sessionManager.emit('chat-finished', { sessionId: session.id, chatId: params.chatId, viewing });
+                // A side question is read in its chat's side panel: not
+                // unread, no "done" toast.
+                if (!session.chatState.isAside(params.chatId)) {
+                    if (!viewing) session.chatState.markUnread(params.chatId);
+                    sessionManager.emit('chat-finished', { sessionId: session.id, chatId: params.chatId, viewing });
+                }
             }
             if (isBusyStatus(params.status)) noteActivity(session);
             sendChatListUpdate();
@@ -1391,9 +1400,11 @@ export function createBridge(
             return;
         }
 
-        // Selecting a real chat — remove any pending placeholders
+        // Selecting a real chat — remove any pending placeholders. A side
+        // question opened as a chat joins the sidebar.
         for (const s of sessionManager.getAllSessions()) {
             s.chatState.removePendingChat();
+            s.chatState.promoteAside(chatId);
         }
 
         const session = sessionManager.getSessionForChat(chatId);

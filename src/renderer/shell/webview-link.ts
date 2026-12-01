@@ -9,6 +9,7 @@
 //   shell → webview
 //     eca-desktop:state        DesktopState (workspaces, chats, selection)
 //     eca-desktop:menu-result  { requestId, id | null } for a `menu` action
+//     eca-desktop:confirm-result { requestId, result: ok | cancel | alt } for a `confirm` action
 //     eca-desktop:rename-top   { chatId } start renaming in the top bar
 //   webview → shell
 //     eca-desktop:request-state  (webview mounted, wants the state)
@@ -18,7 +19,8 @@
 
 import { api } from './api';
 import type { ShellPreferences } from './api';
-import { getPlatform } from './dom';
+import { esc, getPlatform } from './dom';
+import { icon } from './icons';
 import type { IconName } from './icons';
 import { S, chatById, currentWs } from './state';
 import {
@@ -26,7 +28,7 @@ import {
     removeWorkspace, sidebarHooks, sleepIdle, sleepWorkspace, startRename, toggleSidebar,
 } from './sidebar';
 import type { AnchorRect, MenuAnchor, MenuItem } from './ui';
-import { closeMenu, openMenu, soon, toast } from './ui';
+import { closeMenu, confirmDialog, openMenu, soon, toast } from './ui';
 
 export interface DesktopState {
     platform: string;
@@ -162,6 +164,41 @@ function sendMenuResult(requestId: unknown, id: string | null): void {
     window.dispatchEvent(new CustomEvent('eca-desktop:menu-result', { detail: { requestId, id } }));
 }
 
+/**
+ * A confirmation the webview asks for (Rollback): title, text, the files
+ * it touches, a caveat and an alternative ("Fork from here instead"),
+ * all plain text the shell escapes. Answers `ok` / `cancel` / `alt`.
+ */
+function confirmFromWebview(detail: ActionDetail): void {
+    const requestId = detail.requestId;
+    let answered = false;
+    const answer = (result: 'ok' | 'cancel' | 'alt') => {
+        if (answered) return;
+        answered = true;
+        window.dispatchEvent(new CustomEvent('eca-desktop:confirm-result', { detail: { requestId, result } }));
+    };
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+    const files = Array.isArray(detail.files) ? detail.files as Array<Record<string, unknown>> : [];
+    const fileRows = files.slice(0, 50).map((f) => `<div class="sh-cf-file"><span class="p">${esc(str(f.path))}</span>`
+        + `<span class="add">+${Number(f.added) || 0}</span><span class="del">−${Number(f.removed) || 0}</span></div>`).join('');
+    const more = files.length > 50 ? `<div class="sh-cf-file more">and ${files.length - 50} more</div>` : '';
+    const caveat = str(detail.caveat);
+    const alt = str(detail.altLabel);
+    const body = `<p class="sh-cf-text">${esc(str(detail.text))}</p>`
+        + (fileRows ? `<div class="sh-cf-files">${fileRows}${more}</div>` : '')
+        + (caveat ? `<div class="sh-cf-caveat">${icon('alert', 'sm')}<span>${esc(caveat)}</span></div>` : '')
+        + (alt ? `<p class="sh-cf-alt">${esc(str(detail.altLead))} <button class="sh-link" data-act="confirmAlt">${esc(alt)}</button></p>` : '');
+    confirmDialog({
+        title: str(detail.title) || 'Are you sure?',
+        body,
+        confirmLabel: str(detail.confirmLabel) || 'Confirm',
+        danger: detail.danger === true,
+        onConfirm: () => answer('ok'),
+        onClose: () => answer('cancel'),
+        onAlt: alt ? () => answer('alt') : undefined,
+    });
+}
+
 /** Workspace picker (breadcrumb / new-chat target). */
 function workspaceMenu(anchor: MenuAnchor, mode: 'switch' | 'newChatIn'): void {
     const cur = currentWs();
@@ -258,7 +295,10 @@ function handleAction(detail: ActionDetail): void {
             else newChatInCurrent();
             break;
         case 'openChat':
-            if (chatId) openChat(chatId);
+            // Not in the sidebar yet: a side question ("Open as a chat"),
+            // which the main process lists once selected.
+            if (chatId && chatById(chatId)) openChat(chatId);
+            else if (chatId) api?.selectChat(chatId);
             break;
         case 'wsMenu':
             if (anchor) workspaceMenu(anchor, detail.mode === 'newChatIn' ? 'newChatIn' : 'switch');
@@ -312,6 +352,9 @@ function handleAction(detail: ActionDetail): void {
                 text: typeof detail.text === 'string' ? detail.text : undefined,
                 timeout: typeof detail.timeout === 'number' ? detail.timeout : 3000,
             });
+            break;
+        case 'confirm':
+            confirmFromWebview(detail);
             break;
         case 'closeMenu':
             closeMenu();

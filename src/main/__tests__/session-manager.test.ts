@@ -107,6 +107,13 @@ describe('SessionManager', () => {
             expect(mgr.getSessionForChat('chat-in-s2')).toBe(s2);
             expect(mgr.getSessionForChat('nope')).toBeUndefined();
         });
+
+        it('finds a side question, which has no sidebar entry', () => {
+            mgr.createSession(folder);
+            const s2 = mgr.createSession({ name: 'other', uri: 'file:///o' });
+            s2.chatState.markAside('aside-1');
+            expect(mgr.getSessionForChat('aside-1')).toBe(s2);
+        });
     });
 
     describe('removeSession', () => {

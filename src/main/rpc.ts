@@ -5,7 +5,8 @@ import type {
     ChatClearParams,
     ChatRollbackParams,
     ChatFlagParams,
-    ChatForkParams,
+    ChatForkParams, ChatForkResponse,
+    ChatInlinePromptParams,
     ChatUpdateParams,
     ChatListParams, ChatListResponse,
     ChatOpenParams, ChatOpenResponse,
@@ -55,7 +56,8 @@ export const chatClear = new rpc.RequestType<ChatClearParams, Record<string, nev
 export const chatRollback = new rpc.RequestType<ChatRollbackParams, void, void>('chat/rollback');
 export const chatAddFlag = new rpc.RequestType<ChatFlagParams, void, void>('chat/addFlag');
 export const chatRemoveFlag = new rpc.RequestType<ChatFlagParams, void, void>('chat/removeFlag');
-export const chatFork = new rpc.RequestType<ChatForkParams, void, void>('chat/fork');
+export const chatFork = new rpc.RequestType<ChatForkParams, ChatForkResponse, void>('chat/fork');
+export const chatInlinePrompt = new rpc.RequestType<ChatInlinePromptParams, ChatPromptResult, void>('chat/inlinePrompt');
 export const chatUpdate = new rpc.RequestType<ChatUpdateParams, void, void>('chat/update');
 export const chatList = new rpc.RequestType<ChatListParams, ChatListResponse, void>('chat/list');
 export const chatOpen = new rpc.RequestType<ChatOpenParams, ChatOpenResponse, void>('chat/open');

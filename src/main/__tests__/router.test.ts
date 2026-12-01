@@ -47,6 +47,9 @@ function makeCtx(overrides: Partial<RouteContext> = {}): {
         getEntry: ReturnType<typeof vi.fn>;
         setTitle: ReturnType<typeof vi.fn>;
         selectedChatId: string | null;
+        expectBackgroundOpen: ReturnType<typeof vi.fn>;
+        clearBackgroundOpens: ReturnType<typeof vi.fn>;
+        markAside: ReturnType<typeof vi.fn>;
     };
     mainWindow: {
         isDestroyed: () => boolean;
@@ -66,6 +69,9 @@ function makeCtx(overrides: Partial<RouteContext> = {}): {
         getEntry: vi.fn((_id: string): { title: string; status: string } | undefined => undefined),
         setTitle: vi.fn(),
         selectedChatId: null as string | null,
+        expectBackgroundOpen: vi.fn(),
+        clearBackgroundOpens: vi.fn(),
+        markAside: vi.fn(),
     };
     const mainWindow = {
         isDestroyed: () => false,
@@ -329,6 +335,49 @@ describe('router.dispatch', () => {
             const [method, params] = conn.sendRequest.mock.calls[0];
             expect(method?.method ?? method).toBe('chat/clear');
             expect(params).toEqual({ chatId: 'c-9', messages: true });
+        });
+    });
+
+    describe('chat/rollback, chat/fork and chat/inlinePrompt answers', () => {
+        it('answers a rollback the webview waits for, error included', async () => {
+            const { ctx, conn, sendToRenderer } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ error: { code: 'content_not_found', message: 'No message' } });
+            await dispatch(ctx, { type: 'chat/rollback' as never, data: { chatId: 'c', contentId: 'u1', include: ['tools'], requestId: 'r1' } });
+            const [method, params] = conn.sendRequest.mock.calls[0];
+            expect(method?.method ?? method).toBe('chat/rollback');
+            expect(params).toMatchObject({ chatId: 'c', contentId: 'u1', include: ['tools'] });
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/rollback', expect.objectContaining({
+                requestId: 'r1', error: { code: 'content_not_found', message: 'No message' },
+            }));
+        });
+
+        it('forks in the background and answers with the new chat', async () => {
+            const { ctx, conn, sendToRenderer, chatState } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ chatId: 'fork-1' });
+            await dispatch(ctx, { type: 'chat/fork' as never, data: { chatId: 'c', contentId: 'u2', requestId: 'r2' } });
+            expect(chatState.expectBackgroundOpen).toHaveBeenCalledOnce();
+            expect(chatState.clearBackgroundOpens).toHaveBeenCalledOnce();
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/fork', expect.objectContaining({ chatId: 'fork-1', requestId: 'r2' }));
+        });
+
+        it('a fork without requestId (from a flag) still opens like before', async () => {
+            const { ctx, conn, sendToRenderer, chatState } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ chatId: 'fork-2' });
+            await dispatch(ctx, { type: 'chat/fork' as never, data: { chatId: 'c', contentId: 'f1' } });
+            expect(chatState.expectBackgroundOpen).not.toHaveBeenCalled();
+            expect(sendToRenderer).not.toHaveBeenCalled();
+        });
+
+        it('sends a side question as an inline prompt, marking its chat as an aside', async () => {
+            const { ctx, conn, sendToRenderer, chatState } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ chatId: 'aside-1', status: 'prompting' });
+            const data = { chatId: 'aside-1', sourceChatId: 'c', message: 'How does X work?', requestId: 'r3' };
+            await dispatch(ctx, { type: 'chat/inlinePrompt' as never, data });
+            expect(chatState.markAside).toHaveBeenCalledWith('aside-1');
+            const [method, params] = conn.sendRequest.mock.calls[0];
+            expect(method?.method ?? method).toBe('chat/inlinePrompt');
+            expect(params).toMatchObject({ chatId: 'aside-1', sourceChatId: 'c', message: 'How does X work?' });
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/inlinePrompt', expect.objectContaining({ requestId: 'r3' }));
         });
     });
 

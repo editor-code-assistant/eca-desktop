@@ -283,6 +283,18 @@ describe('ChatState', () => {
             expect(ids).not.toContain('sub-1');
         });
 
+        it('skips inline chats (side questions) unless the sidebar listed them already', () => {
+            // `opened`: a side question opened as a chat last time (the cache has it).
+            state.addCachedEntries([{ id: 'opened', title: 'Opened aside' }]);
+            state.addServerKnownEntries([
+                summary({ id: 'aside', kind: 'inline' }),
+                summary({ id: 'opened', title: 'Opened aside', kind: 'inline' }),
+                summary({ id: 'regular' }),
+            ]);
+            expect(state.getChatListUpdate().entries.map(e => e.id).sort()).toEqual(['opened', 'regular']);
+            expect(state.dropStaleCachedEntries()).toEqual([]);
+        });
+
         it('is a no-op for an empty input', () => {
             state.addServerKnownEntries([]);
             expect(state.getChatListUpdate().entries).toHaveLength(0);
@@ -454,6 +466,29 @@ describe('ChatState', () => {
 
             state.markAsSubagent('late');
             expect(state.selectedChatId).toBe('keep');
+        });
+    });
+
+    describe('side questions (Ask aside)', () => {
+        it('stay out of the sidebar until opened as a chat', () => {
+            state.markAside('aside-1');
+            state.cachePayload('aside-1', { chatId: 'aside-1', title: 'Does it scale?' } as ChatOpenedParams);
+            state.addOrUpdateEntry('aside-1', { title: 'Does it scale?' });
+            expect(state.hasEntry('aside-1')).toBe(false);
+            expect(state.getCacheableChats()).toEqual([]);
+
+            expect(state.promoteAside('aside-1')).toBe(true);
+            expect(state.isAside('aside-1')).toBe(false);
+            expect(state.getEntry('aside-1')).toMatchObject({ title: 'Does it scale?', status: 'idle' });
+            expect(state.getCacheableChats().map((c) => c.id)).toEqual(['aside-1']);
+        });
+
+        it('promoteAside leaves other chats alone', () => {
+            state.addOrUpdateEntry('c1', { title: 'One', updatedAt: 5 });
+            expect(state.promoteAside('c1')).toBe(false);
+            expect(state.promoteAside('unknown')).toBe(false);
+            expect(state.getEntry('c1')).toMatchObject({ title: 'One', updatedAt: 5 });
+            expect(state.hasEntry('unknown')).toBe(false);
         });
     });
 

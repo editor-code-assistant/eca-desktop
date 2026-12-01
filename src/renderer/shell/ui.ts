@@ -733,6 +733,10 @@ export interface ConfirmOptions {
     confirmLabel?: string;
     danger?: boolean;
     onConfirm: () => void;
+    /** Closed without confirming (Cancel, Esc, a click outside). */
+    onClose?: () => void;
+    /** A third way out, from a `data-act="confirmAlt"` control in the body. */
+    onAlt?: () => void;
 }
 
 export function confirmDialog(opts: ConfirmOptions): void {
@@ -759,4 +763,13 @@ ACT.confirmOk = () => {
     syncModality();
     soon('overlays');
     (o.onConfirm as (() => void) | undefined)?.();
+};
+
+ACT.confirmAlt = () => {
+    const o = topOverlay();
+    if (!o || o.type !== 'confirm') return;
+    overlays.pop();
+    syncModality();
+    soon('overlays');
+    (o.onAlt as (() => void) | undefined)?.();
 };

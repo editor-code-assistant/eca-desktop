@@ -838,6 +838,18 @@
 .sh-modal-head { display: flex; align-items: center; gap: 10px; padding: 16px 18px 6px; }
 .sh-modal-head h2 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; color: var(--sh-fg); }
 .sh-modal-body { padding: 8px 18px 16px; overflow: auto; color: var(--sh-fg-muted); line-height: 1.55; }
+/* Confirmations the chat asks for (Rollback): the files, a caveat, an alternative. */
+.sh-cf-text { margin: 0 0 12px; }
+.sh-cf-files { border: 1px solid var(--sh-border); border-radius: 8px; margin: 0 0 12px; max-height: 220px; overflow: auto; }
+.sh-cf-file { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-top: 1px solid var(--sh-border); font-size: 12.5px; }
+.sh-cf-file:first-child { border-top: 0; }
+.sh-cf-file .p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--sh-font-mono); color: var(--sh-fg); }
+.sh-cf-file .add { color: var(--sh-ok); }
+.sh-cf-file .del { color: var(--sh-danger); }
+.sh-cf-file.more { color: var(--sh-fg-subtle); }
+.sh-cf-caveat { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; color: var(--sh-warn); background: color-mix(in srgb, var(--sh-warn) 10%, transparent); }
+.sh-cf-caveat .sh-i { flex: none; margin-top: 2px; }
+.sh-cf-alt { margin: 0; font-size: 12.5px; }
 .sh-modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; }
 
 /* Command palette (Mod+K) */

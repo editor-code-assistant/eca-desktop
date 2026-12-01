@@ -153,7 +153,8 @@ export class SessionManager extends EventEmitter {
 
     getSessionForChat(chatId: string): Session | undefined {
         for (const session of this.sessions.values()) {
-            if (session.chatState.hasEntry(chatId)) {
+            // Side questions aren't in the sidebar, but are the workspace's.
+            if (session.chatState.hasEntry(chatId) || session.chatState.isAside(chatId)) {
                 return session;
             }
         }

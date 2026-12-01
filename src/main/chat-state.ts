@@ -24,6 +24,10 @@ export class ChatState {
     private subagentChatIds = new Set<string>();
     /** Subagent chat → the chat that started it (`parentChatId`). */
     private subagentParents = new Map<string, string>();
+    /** Side questions asked from another chat (see markAside). */
+    private asideChatIds = new Set<string>();
+    /** Forks requested whose `chat/opened` hasn't come yet (see expectBackgroundOpen). */
+    private backgroundOpens = 0;
     /**
      * Tool calls awaiting manual user approval, keyed by the top-level
      * chat they block (a subagent's calls count for the chat that started
@@ -90,6 +94,50 @@ export class ChatState {
         return this.subagentChatIds.has(chatId);
     }
 
+    // ── Chats made in the background (forks, side questions) ──
+
+    /**
+     * A side question ("Ask aside", `chat/inlinePrompt`) answered in the
+     * side panel of the chat it came from: it stays out of the sidebar
+     * until opened as a chat (promoteAside), opening it never takes the
+     * user there, and finishing it doesn't make it unread.
+     */
+    markAside(chatId: string): void {
+        this.asideChatIds.add(chatId);
+    }
+
+    isAside(chatId: string): boolean {
+        return this.asideChatIds.has(chatId);
+    }
+
+    /**
+     * "Open as a chat": the side question becomes a chat of its own, in
+     * the sidebar under the title its `chat/opened` gave. False when it
+     * wasn't a side question.
+     */
+    promoteAside(chatId: string): boolean {
+        if (!this.asideChatIds.delete(chatId)) return false;
+        this.addOrUpdateEntry(chatId, { title: this.payloads.get(chatId)?.title ?? 'New Chat', updatedAt: Date.now() });
+        return true;
+    }
+
+    /** A fork is on its way: the next new chat opened shows in the sidebar without being selected. */
+    expectBackgroundOpen(): void {
+        this.backgroundOpens += 1;
+    }
+
+    /** Consume one expected background open (true when there was one). */
+    takeBackgroundOpen(): boolean {
+        if (this.backgroundOpens <= 0) return false;
+        this.backgroundOpens -= 1;
+        return true;
+    }
+
+    /** The fork answered: nothing more is expected. */
+    clearBackgroundOpens(): void {
+        this.backgroundOpens = 0;
+    }
+
     /**
      * The top-level chat a chat belongs to: itself, or for a subagent's
      * chat the chat that (transitively) started it. Subagents ask for
@@ -109,10 +157,11 @@ export class ChatState {
     // ── Entry management ──
 
     addOrUpdateEntry(chatId: string, partial: Partial<ChatEntry>): void {
-        // Subagent chats never surface in the sidebar — guarding here (rather
-        // than at each call site) keeps all entry-creating code paths safe
-        // without each caller having to remember the rule.
-        if (this.subagentChatIds.has(chatId)) return;
+        // Subagent chats never surface in the sidebar, side questions only
+        // once opened as a chat — guarding here (rather than at each call
+        // site) keeps all entry-creating code paths safe without each
+        // caller having to remember the rule.
+        if (this.subagentChatIds.has(chatId) || this.asideChatIds.has(chatId)) return;
 
         const existing = this.entries.get(chatId);
         // updatedAt policy:
@@ -154,6 +203,10 @@ export class ChatState {
         for (let i = summaries.length - 1; i >= 0; i--) {
             const summary = summaries[i];
             if (this.subagentChatIds.has(summary.id)) continue;
+            // Side questions and editors' inline prompts stay out of the
+            // sidebar, unless it lists them already (opened as a chat; the
+            // on-disk cache remembers those across restarts).
+            if (summary.kind === 'inline' && !this.entries.has(summary.id)) continue;
             // An entry seeded from the cache is stale by definition — the
             // live server summary replaces it wholesale.
             const fromCache = this.cachedIds.delete(summary.id);

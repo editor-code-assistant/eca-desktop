@@ -951,6 +951,65 @@ describe('bridge', () => {
             expect(crashes).toHaveBeenCalledWith({ sessionId: 'ws-a', error: 'ECA server stopped unexpectedly (exit code 1)' });
         });
 
+        it('lists a fork without taking the user there, and keeps a side question out of the sidebar', () => {
+            const { session, bridge } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            session.chatState.selectedChatId = 'c1';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+
+            session.chatState.expectBackgroundOpen();
+            conn.notify('chat/opened', { chatId: 'fork-1', title: 'One (fork)' });
+            expect(session.chatState.hasEntry('fork-1')).toBe(true);
+            expect(session.chatState.selectedChatId).toBe('c1');
+
+            session.chatState.markAside('aside-1');
+            conn.notify('chat/opened', { chatId: 'aside-1', title: 'How does X work?' });
+            expect(session.chatState.hasEntry('aside-1')).toBe(false);
+            expect(session.chatState.selectedChatId).toBe('c1');
+
+            // Nothing expected any more: a new chat is selected as before.
+            conn.notify('chat/opened', { chatId: 'c2', title: 'Two' });
+            expect(session.chatState.selectedChatId).toBe('c2');
+        });
+
+        it('lists a side question once it is opened as a chat', () => {
+            const { session, mainWindow, bridge } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            session.chatState.selectedChatId = 'c1';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+            session.chatState.markAside('aside-1');
+            conn.notify('chat/opened', { chatId: 'aside-1', title: 'How does X work?' });
+
+            ipcHandlers.get('chat-select')!(trusted, 'aside-1');
+
+            expect(session.chatState.isAside('aside-1')).toBe(false);
+            expect(session.chatState.getEntry('aside-1')?.title).toBe('How does X work?');
+            expect(session.chatState.selectedChatId).toBe('aside-1');
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/selectChat', data: 'aside-1' });
+        });
+
+        it('does not make a finished side question unread nor announce it', () => {
+            const { session, sessionManager, bridge } = setupWorkspace('Running');
+            session.chatState.addOrUpdateEntry('c1', { title: 'One' });
+            session.chatState.selectedChatId = 'c1';
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+            const finished = vi.fn();
+            sessionManager.on('chat-finished', finished);
+
+            session.chatState.markAside('aside-1');
+            conn.notify('chat/opened', { chatId: 'aside-1', title: 'Side' });
+            conn.notify('chat/statusChanged', { chatId: 'aside-1', status: 'running' });
+            conn.notify('chat/statusChanged', { chatId: 'aside-1', status: 'idle' });
+            expect(finished).not.toHaveBeenCalled();
+            expect(session.chatState.getChatListUpdate().entries.find((e: { id: string }) => e.id === 'aside-1')?.unread).toBeFalsy();
+        });
+
         it('passes what the server asks to show ($/showMessage) on, skipping empty ones', () => {
             const { session, sessionManager, bridge } = setupWorkspace('Running');
             // eslint-disable-next-line @typescript-eslint/no-explicit-any

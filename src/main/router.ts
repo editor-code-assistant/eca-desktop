@@ -172,8 +172,27 @@ const routes: Record<string, RouteHandler> = {
         await ctx.conn.sendRequest(rpcTypes.chatRemoveFlag, data);
     },
 
+    // With a `requestId` (Fork on a prompt) the webview gets the new chat's
+    // id, and the fork opens in the background: the user stays put.
     'chat/fork': async (ctx, data) => {
+        if (data.requestId) {
+            ctx.chatState.expectBackgroundOpen();
+            try {
+                await forwardRequest(ctx, 'chat/fork', rpcTypes.chatFork, data);
+            } finally {
+                ctx.chatState.clearBackgroundOpens();
+            }
+            return;
+        }
         await ctx.conn.sendRequest(rpcTypes.chatFork, data);
+    },
+
+    // "Ask aside": a side question in a chat the webview minted, forked
+    // from the chat it was asked in; answered in that chat's side panel.
+    'chat/inlinePrompt': async (ctx, data) => {
+        if (typeof data.chatId !== 'string' || typeof data.message !== 'string') return;
+        ctx.chatState.markAside(data.chatId);
+        await forwardRequest(ctx, 'chat/inlinePrompt', rpcTypes.chatInlinePrompt, data);
     },
 
     'chat/update': async (ctx, data) => {
