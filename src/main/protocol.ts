@@ -647,6 +647,7 @@ export type IpcMessageType =
     | 'editor/readInput'
     | 'editor/saveFile'
     | 'editor/saveClipboardImage'
+    | 'editor/pickPaths'
     | 'editor/saveImage'
     | 'editor/toggleSidebar'
     | 'editor/openGlobalConfig'

@@ -161,6 +161,13 @@ describe('PreferencesStore', () => {
             expect(next).toEqual({ schemaVersion: 1 });
         });
 
+        it('keeps what Enter does while ECA works, steer or queue', () => {
+            const store = new PreferencesStore();
+            expect(store.set({ enterWhileWorking: 'queue' }).enterWhileWorking).toBe('queue');
+            expect(store.set({ enterWhileWorking: 'steer' }).enterWhileWorking).toBe('steer');
+            expect(store.set({ enterWhileWorking: 'send' as never }).enterWhileWorking).toBeUndefined();
+        });
+
         it('keeps onboardingCompleted only as a boolean', () => {
             const store = new PreferencesStore();
             expect(store.set({ onboardingCompleted: true }).onboardingCompleted).toBe(true);

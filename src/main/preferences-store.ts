@@ -60,6 +60,11 @@ export const VALID_STARTUP_RESTORE: ReadonlyArray<StartupRestore> = ['restore', 
 export type DeleteMode = 'undo' | 'confirm';
 export const VALID_DELETE_MODES: ReadonlyArray<DeleteMode> = ['undo', 'confirm'];
 
+/** What Enter does in the composer while ECA works: steer the running
+ *  turn, or queue a follow-up (Ctrl/⌘+Enter does the other). */
+export type EnterWhileWorking = 'steer' | 'queue';
+export const VALID_ENTER_WHILE_WORKING: ReadonlyArray<EnterWhileWorking> = ['steer', 'queue'];
+
 /** Sidebar workspace order. `manual` keeps the order workspaces were added / moved to. */
 export type WorkspaceSort = 'manual' | 'name' | 'recent';
 export const VALID_WORKSPACE_SORTS: ReadonlyArray<WorkspaceSort> = ['manual', 'name', 'recent'];
@@ -122,6 +127,9 @@ export interface Preferences {
     /** Delete chats right away with an undo toast, or confirm first.
      *  When unset, defaults to `undo`. */
     deleteMode?: DeleteMode;
+    /** What Enter does while ECA works (read by the chat webview). When
+     *  unset, defaults to `steer`. */
+    enterWhileWorking?: EnterWhileWorking;
     /** Sidebar workspace order. When unset, defaults to `manual`. */
     workspaceSort?: WorkspaceSort;
     /** Hide sleeping workspaces from the sidebar (the current one always
@@ -233,6 +241,9 @@ export function normalizePreferences(input: Record<string, unknown>): Preference
     }
     if (merged.deleteMode !== undefined && !isOneOf(VALID_DELETE_MODES, merged.deleteMode)) {
         delete merged.deleteMode;
+    }
+    if (merged.enterWhileWorking !== undefined && !isOneOf(VALID_ENTER_WHILE_WORKING, merged.enterWhileWorking)) {
+        delete merged.enterWhileWorking;
     }
     if (merged.workspaceSort !== undefined && !isOneOf(VALID_WORKSPACE_SORTS, merged.workspaceSort)) {
         delete merged.workspaceSort;

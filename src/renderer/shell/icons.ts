@@ -70,6 +70,9 @@ const ICONS = {
     flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
     gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
     bot: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4H8"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+    // The chat composer's send menu while ECA works.
+    steer: '<path d="M4 4v7a4 4 0 0 0 4 4h12"/><path d="m15 10 5 5-5 5"/>',
+    stopSend: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><path d="M14 7h7M18 4l3 3-3 3M3 15h18M17 12l4 3-4 3"/>',
 } as const;
 
 export type IconName = keyof typeof ICONS;

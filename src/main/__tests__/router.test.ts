@@ -15,6 +15,7 @@ const editorActionsMock = vi.hoisted(() => ({
     saveFile: vi.fn(async () => {}),
     saveClipboardImage: vi.fn(() => null),
     saveImage: vi.fn(async () => {}),
+    pickPaths: vi.fn(async (): Promise<string[]> => []),
     openGlobalConfig: vi.fn(),
     readGlobalConfig: vi.fn(() => ({ contents: '', path: '/p', exists: false })),
     writeGlobalConfig: vi.fn(() => ({ ok: true, path: '/p' })),
@@ -280,6 +281,20 @@ describe('router.dispatch', () => {
 
             expect(error).toHaveBeenCalledWith('[Router] Error handling editor/saveImage:', expect.any(Error));
             error.mockRestore();
+        });
+
+        it('editor/pickPaths answers with the picked paths, starting in the workspace', async () => {
+            const root = path.resolve('/w');
+            editorActionsMock.pickPaths.mockResolvedValueOnce([path.join(root, 'a.ts'), path.join(root, 'b.ts')]);
+            const { ctx, sendToRenderer: send, mainWindow } = makeLocalCtx();
+            expect(dispatchLocal(ctx, { type: 'editor/pickPaths', data: { requestId: 'p-1', kind: 'files', defaultUri: pathToFileURL(root).href } })).toBe(true);
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith('editor/pickPaths', { requestId: 'p-1', paths: [path.join(root, 'a.ts'), path.join(root, 'b.ts')] }));
+            expect(editorActionsMock.pickPaths).toHaveBeenCalledWith(mainWindow, { kind: 'files', defaultPath: root });
+
+            editorActionsMock.pickPaths.mockResolvedValueOnce([]);
+            dispatchLocal(ctx, { type: 'editor/pickPaths', data: { requestId: 'p-2', kind: 'folder' } });
+            await vi.waitFor(() => expect(send).toHaveBeenCalledWith('editor/pickPaths', { requestId: 'p-2', paths: [] }));
+            expect(editorActionsMock.pickPaths).toHaveBeenLastCalledWith(mainWindow, { kind: 'folder' });
         });
 
         it('declines anything that needs a server', () => {

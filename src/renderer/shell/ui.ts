@@ -148,9 +148,13 @@ export function installDelegation(): void {
         const el = closestData(ev.target, 'change');
         if (el && inShell(el)) CHANGE[el.dataset.change!]?.(el, ev);
     });
+    // 1. An open menu owns the keys it uses (arrows, Enter, Esc), ahead of
+    // everything else in the document — the webview's prompt included,
+    // whose Esc would also stop ECA and Enter send the draft.
+    window.addEventListener('keydown', (ev) => {
+        if (MENU && menuKeydown(ev)) ev.stopImmediatePropagation();
+    }, true);
     document.addEventListener('keydown', (ev) => {
-        // 1. An open menu gets first dibs (arrows, Enter, Esc).
-        if (MENU && menuKeydown(ev)) return;
         // 2. Element handlers — but not behind an open modal (Esc must close it).
         const el = closestData(ev.target, 'keys');
         const behindOverlay = overlays.length > 0 && !(ev.target as Element).closest?.('#sh-overlays');

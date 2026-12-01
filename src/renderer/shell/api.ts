@@ -94,6 +94,8 @@ export interface ShellPreferences {
     systemNotifications?: boolean;
     sidebarCollapsed?: boolean;
     deleteMode?: 'undo' | 'confirm';
+    /** What Enter does while ECA works (the chat reads it). */
+    enterWhileWorking?: 'steer' | 'queue';
     workspaceSort?: 'manual' | 'name' | 'recent';
     hideSleepingWorkspaces?: boolean;
     startupRestore?: 'restore' | 'restore-new' | 'empty';

@@ -73,15 +73,35 @@ export async function saveFile(mainWindow: BrowserWindow, data: EditorSaveFileDa
     }
 }
 
+/**
+ * Files or a folder to add as context, picked in an open dialog (several
+ * at once), starting in `defaultPath` (the workspace). Empty when cancelled.
+ * Windows and Linux can't pick files and folders in one dialog: the chat
+ * asks for one kind or the other.
+ */
+export async function pickPaths(mainWindow: BrowserWindow, data: { kind: 'files' | 'folder'; defaultPath?: string }): Promise<string[]> {
+    const folder = data.kind === 'folder';
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: folder ? 'Add folders as context' : 'Add files as context',
+        ...(data.defaultPath ? { defaultPath: data.defaultPath } : {}),
+        properties: [folder ? 'openDirectory' : 'openFile', 'multiSelections'],
+    });
+    return result.canceled ? [] : result.filePaths;
+}
+
 // Cap clipboard image size at 20 MB after base64 decoding. Anything
 // bigger is almost certainly a mis-paste (e.g. a huge buffer) rather
 // than a legitimate screenshot, and writing it would waste disk/IPC.
 const MAX_CLIPBOARD_IMAGE_BYTES = 20 * 1_048_576;
 
+// Several images pasted at once arrive within the same millisecond: a
+// counter keeps their temp files apart.
+let clipboardImageSeq = 0;
+
 export function saveClipboardImage(data: EditorSaveClipboardImageData): EditorSaveClipboardImageResult | null {
     const { base64Data, mimeType, requestId } = data;
     const ext = MIME_TO_EXTENSION[mimeType] || 'png';
-    const tmpPath = path.join(os.tmpdir(), `eca-screenshot-${Date.now()}.${ext}`);
+    const tmpPath = path.join(os.tmpdir(), `eca-screenshot-${Date.now()}-${++clipboardImageSeq}.${ext}`);
 
     const buffer = Buffer.from(base64Data, 'base64');
     if (buffer.length > MAX_CLIPBOARD_IMAGE_BYTES) {

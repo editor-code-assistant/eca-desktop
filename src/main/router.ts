@@ -483,6 +483,20 @@ const localRoutes: Record<string, LocalRouteHandler> = {
         });
     },
 
+    // "+ Add context › Files / Folder from your computer…": the paths picked
+    // (none when cancelled), the dialog starting in the chat's workspace.
+    'editor/pickPaths': async (ctx, data) => {
+        let defaultPath: string | undefined;
+        if (typeof data.defaultUri === 'string' && data.defaultUri.startsWith('file:')) {
+            try { defaultPath = fileURLToPath(data.defaultUri); } catch { defaultPath = undefined; }
+        }
+        const paths = await editorActions.pickPaths(ctx.mainWindow, {
+            kind: data.kind === 'folder' ? 'folder' : 'files',
+            ...(defaultPath ? { defaultPath } : {}),
+        });
+        ctx.sendToRenderer('editor/pickPaths', { requestId: data.requestId, paths });
+    },
+
     // An image of the chat, e.g. the one `view_image` read: the chat still
     // shows it once its workspace sleeps.
     'editor/saveImage': (ctx, data) => editorActions.saveImage(ctx.mainWindow, {
