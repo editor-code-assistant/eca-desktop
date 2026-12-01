@@ -145,6 +145,18 @@ export interface ChatRollbackParams {
     [key: string]: unknown;
 }
 
+/** `$/showMessage`: something the server wants the user to read (config errors, warnings…). */
+export interface ShowMessageParams {
+    type: string;
+    message: string;
+}
+
+/** `chat/clear`: `messages` drops the history, its tool calls and remembered approvals. */
+export interface ChatClearParams {
+    chatId: string;
+    messages?: boolean;
+}
+
 export interface ChatFlagParams {
     chatId: string;
     [key: string]: unknown;
@@ -578,6 +590,7 @@ export type IpcMessageType =
     | 'chat/queryCommands'
     | 'chat/queryFiles'
     | 'chat/delete'
+    | 'chat/clearChat'
     | 'chat/rollback'
     | 'chat/addFlag'
     | 'chat/removeFlag'

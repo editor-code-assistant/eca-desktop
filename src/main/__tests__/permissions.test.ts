@@ -23,6 +23,16 @@ describe('isPermissionAllowed', () => {
         expect(isPermissionAllowed('media', { ...microphone, isMainFrame: false }, true)).toBe(false);
     });
 
+    it('grants the main window\'s page clipboard writes, for the copy buttons (#20)', () => {
+        expect(isPermissionAllowed('clipboard-sanitized-write', { isMainFrame: true }, true)).toBe(true);
+        expect(isPermissionAllowed('clipboard-sanitized-write', undefined, true)).toBe(true);
+    });
+
+    it('denies clipboard writes to other windows and frames inside the page', () => {
+        expect(isPermissionAllowed('clipboard-sanitized-write', { isMainFrame: true }, false)).toBe(false);
+        expect(isPermissionAllowed('clipboard-sanitized-write', { isMainFrame: false }, true)).toBe(false);
+    });
+
     it('denies everything else, as before dictation', () => {
         for (const permission of ['notifications', 'geolocation', 'clipboard-read', 'openExternal', 'fullscreen']) {
             expect(isPermissionAllowed(permission, microphone, true)).toBe(false);

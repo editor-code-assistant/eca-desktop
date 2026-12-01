@@ -2,6 +2,7 @@ import * as rpc from 'vscode-jsonrpc/node';
 import type {
     ChatPromptParams, ChatPromptResult,
     ChatDeleteParams,
+    ChatClearParams,
     ChatRollbackParams,
     ChatFlagParams,
     ChatForkParams,
@@ -36,6 +37,7 @@ import type {
     JobsKillParams,
     InitializeParams, InitializeResult,
     ProgressParams,
+    ShowMessageParams,
 } from './protocol';
 
 // ── Lifecycle ──
@@ -49,6 +51,7 @@ export const exit = new rpc.NotificationType<void>('exit');
 
 export const chatPrompt = new rpc.RequestType<ChatPromptParams, ChatPromptResult, void>('chat/prompt');
 export const chatDelete = new rpc.RequestType<ChatDeleteParams, void, void>('chat/delete');
+export const chatClear = new rpc.RequestType<ChatClearParams, Record<string, never>, void>('chat/clear');
 export const chatRollback = new rpc.RequestType<ChatRollbackParams, void, void>('chat/rollback');
 export const chatAddFlag = new rpc.RequestType<ChatFlagParams, void, void>('chat/addFlag');
 export const chatRemoveFlag = new rpc.RequestType<ChatFlagParams, void, void>('chat/removeFlag');
@@ -121,6 +124,7 @@ export const audioTranscribe = new rpc.RequestType<AudioTranscribeParams, AudioT
 // (not LSP WorkDoneProgress) — params carry `{taskId, title, type}`.
 // See src/main/protocol.ts::ProgressParams.
 export const progress = new rpc.NotificationType<ProgressParams>('$/progress');
+export const showMessage = new rpc.NotificationType<ShowMessageParams>('$/showMessage');
 
 // ── Background Jobs ──
 

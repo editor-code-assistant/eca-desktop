@@ -776,6 +776,19 @@ export function createBridge(
             }
         });
 
+        // $/showMessage — something the user should read: config parse
+        // errors, unknown config keys, a module that failed to load, API
+        // warnings. A toast, from any workspace (notifications.ts).
+        conn.onNotification(rpc.showMessage, (params) => {
+            if (!params || typeof params.message !== 'string' || !params.message.trim()) return;
+            console.log(`[Bridge] ${session.workspaceFolder.name}: server message (${params.type}): ${params.message}`);
+            sessionManager.emit('server-message', {
+                sessionId: session.id,
+                level: params.type,
+                message: params.message,
+            });
+        });
+
         // ── chat/askQuestion (server → client request) ──
 
         conn.onRequest(rpc.chatAskQuestion, async (params) => {

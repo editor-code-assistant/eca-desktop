@@ -12,15 +12,22 @@
 //   - otherwise: an in-app toast, sent to the renderer shell as
 //     `app-notification` (toasts with Open / Review / Restart actions).
 // `notifyFinished` / `notifyApproval` turn each kind off; crashes always
-// show (as a toast, or an OS notification in the background).
+// show (as a toast, or an OS notification in the background). What the
+// server asks to show (`$/showMessage`: config errors, warnings) is always
+// a toast.
 
 import type { BrowserWindow } from 'electron';
 import { Notification } from 'electron';
 import type { PreferencesStore } from './preferences-store';
 import type { Session, SessionManager } from './session-manager';
 
-/** `missing`: a chat the user opened no longer exists on the server. */
-export type AppNotificationKind = 'finished' | 'approval' | 'crashed' | 'missing';
+/**
+ * `missing`: a chat the user opened no longer exists on the server;
+ * `message`: the server's `$/showMessage` (config errors, warnings…).
+ */
+export type AppNotificationKind = 'finished' | 'approval' | 'crashed' | 'missing' | 'message';
+
+export type MessageLevel = 'error' | 'warning' | 'info';
 
 /** What the renderer shell receives (`app-notification`, `notification-click`). */
 export interface AppNotification {
@@ -29,8 +36,10 @@ export interface AppNotification {
     workspaceName: string;
     chatId?: string;
     chatTitle?: string;
-    /** Approvals: what ECA wants to do; crashes: why the server stopped. */
+    /** Approvals: what ECA wants to do; crashes: why the server stopped; messages: the text. */
     detail?: string;
+    /** Messages: how serious. */
+    level?: MessageLevel;
 }
 
 export interface SystemNotificationOptions {
@@ -55,8 +64,19 @@ export interface ChatFinishedEvent { sessionId: string; chatId: string; viewing:
 export interface ApprovalNeededEvent { sessionId: string; chatId: string; viewing: boolean; detail?: string }
 export interface ServerCrashedEvent { sessionId: string; error?: string | null }
 export interface ChatMissingEvent { sessionId: string; chatId: string; title?: string }
+export interface ServerMessageEvent { sessionId: string; level?: string; message: string }
 
 const MAX_TITLE = 80;
+const MAX_MESSAGE = 400;
+/** The same message from the same workspace isn't repeated within this window (config reloads). */
+const MESSAGE_DEDUPE_MS = 30_000;
+
+/** The server's `$/showMessage` type as a level; it sends `warning`, some code paths `warn`. */
+export function messageLevel(type: string | undefined): MessageLevel {
+    if (type === 'error') return 'error';
+    if (type === 'warning' || type === 'warn') return 'warning';
+    return 'info';
+}
 
 function clip(text: string, max = MAX_TITLE): string {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -97,7 +117,11 @@ export class NotificationCenter {
         sm.on('approval-needed', (e: ApprovalNeededEvent) => this.onApprovalNeeded(e));
         sm.on('server-crashed', (e: ServerCrashedEvent) => this.onServerCrashed(e));
         sm.on('chat-missing', (e: ChatMissingEvent) => this.onChatMissing(e));
+        sm.on('server-message', (e: ServerMessageEvent) => this.onServerMessage(e));
     }
+
+    /** When each message was last shown, by workspace + text. */
+    private readonly recentMessages = new Map<string, number>();
 
     private session(id: string): Session | undefined {
         return this.deps.sessionManager.getSession(id);
@@ -151,6 +175,32 @@ export class NotificationCenter {
         } satisfies AppNotification);
     }
 
+    /**
+     * The server wants the user to read something (a config that doesn't
+     * parse, an unknown key, a module that failed…): an in-app toast, so
+     * it's there when the user looks, even if it came in the background.
+     */
+    private onServerMessage(e: ServerMessageEvent): void {
+        const session = this.session(e.sessionId);
+        const message = e.message?.trim();
+        if (!session || !message) return;
+        const key = `${session.id}\n${message}`;
+        const now = Date.now();
+        const last = this.recentMessages.get(key);
+        if (last !== undefined && now - last < MESSAGE_DEDUPE_MS) return;
+        this.recentMessages.set(key, now);
+        for (const [k, at] of this.recentMessages) {
+            if (now - at >= MESSAGE_DEDUPE_MS) this.recentMessages.delete(k);
+        }
+        this.send('app-notification', {
+            kind: 'message',
+            workspaceId: session.id,
+            workspaceName: session.workspaceFolder.name,
+            level: messageLevel(e.level),
+            detail: clip(message, MAX_MESSAGE),
+        } satisfies AppNotification);
+    }
+
     private isFocused(): boolean {
         const w = this.deps.mainWindow;
         if (this.deps.isFocused) return this.deps.isFocused();
@@ -159,7 +209,18 @@ export class NotificationCenter {
 
     private send(channel: string, data: unknown): void {
         const w = this.deps.mainWindow;
-        if (!w.isDestroyed()) w.webContents.send(channel, data);
+        if (w.isDestroyed()) return;
+        // At startup the server can speak (a config error, a crash) before
+        // the page that shows toasts has loaded: a message sent then would
+        // be lost, so it waits for the page (the shell listens as soon as
+        // its script runs, before `did-finish-load`).
+        if (w.webContents.isLoading?.()) {
+            w.webContents.once('did-finish-load', () => {
+                if (!w.isDestroyed()) w.webContents.send(channel, data);
+            });
+            return;
+        }
+        w.webContents.send(channel, data);
     }
 
     /** Toast, OS notification, or nothing when the user is already looking. */
@@ -209,5 +270,7 @@ export function systemText(n: AppNotification): { title: string; body: string } 
                 title: 'Chat not found',
                 body: `${n.chatTitle ?? 'This chat'} no longer exists in ${n.workspaceName}.`,
             };
+        case 'message':
+            return { title: `ECA · ${n.workspaceName}`, body: n.detail ?? '' };
     }
 }

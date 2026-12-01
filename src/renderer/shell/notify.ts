@@ -18,8 +18,16 @@ import { dismissToast, toast } from './ui';
 const shown = new Map<string, { id: number; chatId?: string }>();
 
 function keyOf(n: AppNotification): string {
+    // Server messages stack by text: two config warnings both stay.
+    if (n.kind === 'message') return `message:${n.workspaceId}:${n.detail ?? ''}`;
     return `${n.kind}:${n.chatId ?? n.workspaceId}`;
 }
+
+const MESSAGE_TITLE: Record<NonNullable<AppNotification['level']>, string> = {
+    error: 'ECA error',
+    warning: 'ECA warning',
+    info: 'ECA',
+};
 
 function open(n: AppNotification): void {
     if (n.chatId && chatById(n.chatId)) openChat(n.chatId);
@@ -70,6 +78,19 @@ function show(n: AppNotification): void {
                 onExpire: forget,
             });
             break;
+        case 'message': {
+            const level = n.level ?? 'info';
+            id = toast({
+                kind: level === 'error' ? 'danger' : level === 'warning' ? 'approval' : '',
+                icon: level === 'info' ? 'info' : level === 'warning' ? 'alert' : 'alertCircle',
+                title: `${MESSAGE_TITLE[level]} · ${n.workspaceName}`,
+                text: n.detail ?? '',
+                actions: [{ label: 'View logs', act: acting(openLogs) }],
+                timeout: level === 'error' ? 20000 : 10000,
+                onExpire: forget,
+            });
+            break;
+        }
         case 'missing':
             // Not tracked: nothing can make it moot later.
             toast({

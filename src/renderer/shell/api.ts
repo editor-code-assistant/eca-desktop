@@ -192,13 +192,17 @@ export interface OnboardingApi {
 // ── Notifications (main/notifications.ts) ──
 
 export interface AppNotification {
-    /** `missing`: a chat the user opened no longer exists on the server. */
-    kind: 'finished' | 'approval' | 'crashed' | 'missing';
+    /**
+     * `missing`: a chat the user opened no longer exists on the server;
+     * `message`: something the server asks to show (config errors, warnings…).
+     */
+    kind: 'finished' | 'approval' | 'crashed' | 'missing' | 'message';
     workspaceId: string;
     workspaceName: string;
     chatId?: string;
     chatTitle?: string;
     detail?: string;
+    level?: 'error' | 'warning' | 'info';
 }
 
 // ── User themes (main/themes.ts) ──
@@ -230,7 +234,8 @@ export interface ThemesApi {
 
 /** Menu items handled by the shell (see menu.ts). */
 export type ShellCommand =
-    | 'newChat' | 'palette' | 'find' | 'shortcuts' | 'renameChat' | 'toggleSidebar' | 'settings' | 'onboarding';
+    | 'newChat' | 'palette' | 'find' | 'shortcuts' | 'renameChat' | 'clearChat' | 'toggleSidebar' | 'settings'
+    | 'onboarding';
 
 type Listener<T> = (data: T) => void;
 

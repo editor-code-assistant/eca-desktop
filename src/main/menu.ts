@@ -105,9 +105,9 @@ export function createMenu(mainWindow: BrowserWindow) {
                     click: () => sendWebview('chat/exportCurrent'),
                 },
                 {
-                    label: 'Clear Chat',
+                    label: 'Clear Chat…',
                     accelerator: 'CmdOrCtrl+Shift+K',
-                    click: () => sendWebview('chat/clearCurrent'),
+                    click: () => shellCommand('clearChat'),
                 },
                 // No "Close Chat" on Cmd/Ctrl+W any more (#9): chats live in
                 // the sidebar, and that key closing one by accident lost the

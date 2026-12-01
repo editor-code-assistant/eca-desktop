@@ -357,6 +357,21 @@ html.sh-density-compact[data-editor="desktop"] {
     margin-right: auto;
     width: 100%;
     box-sizing: border-box;
+    position: relative;
+    z-index: 6;
+  }
+  /* The open task list drops over the chat instead of pushing it down. */
+  [data-editor="desktop"] .chat-container.desktop > .chat-task .chat-task-list-wrap {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    background: var(--eca-panel-bg);
+    border-radius: 0 0 0.4em 0.4em;
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+  }
+  [data-editor="desktop"] .chat-container.desktop > .chat-task .chat-task-list {
+    max-height: min(24em, 50vh);
   }
 
   /* The text grows a little with a wide column: +1px per 80px past

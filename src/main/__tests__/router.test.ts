@@ -316,6 +316,22 @@ describe('router.dispatch', () => {
         });
     });
 
+    describe('chat/clearChat', () => {
+        it('asks the server to clear the messages, not just the screen', async () => {
+            const { ctx, conn } = makeCtx();
+            conn.sendRequest.mockResolvedValue({});
+            const handled = await dispatch(ctx, {
+                type: 'chat/clearChat' as never,
+                data: { chatId: 'c-9', stray: true },
+            });
+            expect(handled).toBe(true);
+            expect(conn.sendRequest).toHaveBeenCalledOnce();
+            const [method, params] = conn.sendRequest.mock.calls[0];
+            expect(method?.method ?? method).toBe('chat/clear');
+            expect(params).toEqual({ chatId: 'c-9', messages: true });
+        });
+    });
+
     describe('fire-and-forget notifications', () => {
         it('chat/promptStop sends a notification with chatId only', async () => {
             const { ctx, conn } = makeCtx();

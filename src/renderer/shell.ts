@@ -18,7 +18,8 @@ import { chatViewed, installNotifications } from './shell/notify';
 import { isOnboardingOpen, refreshOnboarding, startOnboarding } from './shell/onboarding';
 import { openPalette, openShortcuts, paletteHooks, togglePalette } from './shell/palette';
 import {
-    NARROW_PX, addWorkspace, helpHooks, navigateChats, newChatInCurrent, renameCurrentChat, sidebarHooks, toggleSidebar,
+    NARROW_PX, addWorkspace, clearCurrentChat, helpHooks, navigateChats, newChatInCurrent, renameCurrentChat, sidebarHooks,
+    toggleSidebar,
 } from './shell/sidebar';
 import { S, applyChatList, applyProviders, applyWorkspaceList } from './shell/state';
 import { closeOverlay, installDelegation, renderNow, soon, toast, topOverlay } from './shell/ui';
@@ -99,6 +100,9 @@ function runShellCommand(command: ShellCommand): void {
             break;
         case 'renameChat':
             renameFromMenu();
+            break;
+        case 'clearChat':
+            clearCurrentChat();
             break;
         case 'toggleSidebar':
             toggleSidebar();

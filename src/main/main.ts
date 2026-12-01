@@ -173,17 +173,19 @@ async function main(): Promise<void> {
 
   // Deny every permission request (notifications, camera, geolocation,
   // etc.) but the microphone for the main window's page, which records
-  // voice dictation (see permissions.ts); silently-granted permissions
-  // are a common Electron foot-gun. Audit finding H2. Set before any
-  // window exists: until the main one does, everything is denied.
+  // voice dictation, and its clipboard writes, which the copy buttons
+  // make (see permissions.ts); silently-granted permissions are a common
+  // Electron foot-gun. Audit finding H2. Set before any window exists:
+  // until the main one does, everything is denied.
   let mainWebContentsId: number | null = null;
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
     if (!isPermissionAllowed(permission, details, webContents.id === mainWebContentsId)) {
       callback(false);
       return;
     }
-    // macOS asks the user once; denied there, the webview tells them.
-    if (process.platform === 'darwin') {
+    // macOS asks the user once for the microphone; denied there, the
+    // webview tells them.
+    if (permission === 'media' && process.platform === 'darwin') {
       systemPreferences.askForMediaAccess('microphone').then(callback, () => callback(false));
       return;
     }

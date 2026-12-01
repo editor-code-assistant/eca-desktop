@@ -15,7 +15,7 @@ import { icon } from './icons';
 import type { Chat } from './state';
 import { S, currentChat, currentWs, wsById } from './state';
 import {
-    addWorkspace, chatStatusIcon, exportChat, newChatInCurrent, openChat, openLogs, renameCurrentChat,
+    addWorkspace, chatStatusIcon, clearCurrentChat, exportChat, newChatInCurrent, openChat, openLogs, renameCurrentChat,
     sleepIdle, toggleSidebar, togglePin, wsDot,
 } from './sidebar';
 import type { Overlay } from './ui';
@@ -161,7 +161,7 @@ function paletteActions(): PaletteAction[] {
         real && { title: 'Rename chat', icon: 'pencil', kbd: 'F2', run: renameCurrentChat },
         real && { title: c.pinned ? 'Unpin chat' : 'Pin chat', icon: 'pin', run: () => togglePin(c) },
         real && { title: 'Export chat as Markdown', icon: 'download', kbd: 'Mod+Shift+E', run: () => exportChat(c) },
-        real && { title: 'Clear messages', icon: 'x', kbd: 'Mod+Shift+K', run: () => postToWebview('chat/clearCurrent') },
+        real && { title: 'Clear messages…', icon: 'x', kbd: 'Mod+Shift+K', run: clearCurrentChat },
         w && w.status === 'running' && { title: `Restart ${w.name} server`, icon: 'refresh', keywords: 'reload', run: () => api?.restartWorkspace(w.id) },
         w && w.status === 'running' && { title: `Put ${w.name} to sleep`, icon: 'moon', keywords: 'stop server', run: () => api?.sleepWorkspace(w.id) },
         w && (w.status === 'sleeping' || w.status === 'failed') && { title: `Wake ${w.name}`, icon: 'power', keywords: 'start server', run: () => api?.wakeWorkspace(w.id) },

@@ -931,3 +931,21 @@ export function renameCurrentChat(): void {
     const c = currentChat();
     if (c && c.id !== PENDING_CHAT_ID) startRename(c.id);
 }
+
+/**
+ * Clear the selected chat's messages (Mod+Shift+K, palette, top-bar menu),
+ * after asking: the server forgets the conversation for good, approvals the
+ * user chose to remember included. The webview does the clearing.
+ */
+export function clearCurrentChat(): void {
+    const c = currentChat();
+    if (!c || c.id === PENDING_CHAT_ID || c.draft) return;
+    confirmDialog({
+        title: 'Clear messages?',
+        body: `“<b class="sh-strong">${esc(c.title)}</b>” stays in the sidebar, but its messages are deleted and the agent `
+            + 'forgets the conversation, including the tool calls you approved with “remember”. This can’t be undone.',
+        confirmLabel: 'Clear messages',
+        danger: true,
+        onConfirm: () => postToWebview('chat/clearCurrent'),
+    });
+}

@@ -146,7 +146,21 @@ const routes: Record<string, RouteHandler> = {
         await ctx.conn.sendRequest(rpcTypes.chatDelete, { chatId: data.chatId });
     },
 
+    // "Clear messages": the server drops the history (and its tool calls
+    // and remembered approvals) and answers with `chat/cleared`, which also
+    // empties this window's replay cache — so reopening the chat or
+    // reloading doesn't bring the messages back.
+    'chat/clearChat': async (ctx, data) => {
+        await ctx.conn.sendRequest(rpcTypes.chatClear, { chatId: data.chatId, messages: true });
+    },
+
+    // With a `requestId` the webview waits for the answer (Retry), errors
+    // included (`content_not_found`…); without one it doesn't.
     'chat/rollback': async (ctx, data) => {
+        if (data.requestId) {
+            await forwardRequest(ctx, 'chat/rollback', rpcTypes.chatRollback, data);
+            return;
+        }
         await ctx.conn.sendRequest(rpcTypes.chatRollback, data);
     },
 

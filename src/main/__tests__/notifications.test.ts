@@ -118,6 +118,41 @@ describe('NotificationCenter', () => {
         }]);
     });
 
+    it('toasts what the server asks to show ($/showMessage), by level, also in the background', () => {
+        const { sessionManager, send, system } = setup({ focused: false });
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'error', message: '  Invalid config.json: unexpected token  ' });
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'warn', message: 'Unknown config key "modle"' });
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'whatever', message: 'Hello' });
+        expect(system).toHaveLength(0);
+        expect(toasts(send)).toEqual([
+            { kind: 'message', workspaceId: 'ws1', workspaceName: 'eca-desktop', level: 'error', detail: 'Invalid config.json: unexpected token' },
+            { kind: 'message', workspaceId: 'ws1', workspaceName: 'eca-desktop', level: 'warning', detail: 'Unknown config key "modle"' },
+            { kind: 'message', workspaceId: 'ws1', workspaceName: 'eca-desktop', level: 'info', detail: 'Hello' },
+        ]);
+    });
+
+    it('holds a toast until the page that shows it has loaded (startup config errors)', () => {
+        const { sessionManager, send, mainWindow } = setup();
+        const loaded: Array<() => void> = [];
+        Object.assign(mainWindow.webContents, {
+            isLoading: () => loaded.length === 0,
+            once: (event: string, cb: () => void) => { if (event === 'did-finish-load') loaded.push(cb); },
+        });
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'error', message: 'Invalid config.json' });
+        expect(toasts(send)).toHaveLength(0);
+        loaded.forEach((cb) => cb());
+        expect(toasts(send)).toEqual([expect.objectContaining({ kind: 'message', detail: 'Invalid config.json' })]);
+    });
+
+    it('does not repeat the same server message right away, nor show empty ones', () => {
+        const { sessionManager, send } = setup();
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'warning', message: 'Module foo failed' });
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'warning', message: 'Module foo failed' });
+        sessionManager.emit('server-message', { sessionId: 'ws1', level: 'warning', message: '   ' });
+        sessionManager.emit('server-message', { sessionId: 'nope', level: 'warning', message: 'Module foo failed' });
+        expect(toasts(send)).toHaveLength(1);
+    });
+
     it('ignores events of workspaces that are gone', () => {
         const { sessionManager, send } = setup();
         sessionManager.emit('chat-finished', { sessionId: 'nope', chatId: 'c1', viewing: false });

@@ -950,6 +950,23 @@ describe('bridge', () => {
             session.ecaServer.onStatusChanged('Failed');
             expect(crashes).toHaveBeenCalledWith({ sessionId: 'ws-a', error: 'ECA server stopped unexpectedly (exit code 1)' });
         });
+
+        it('passes what the server asks to show ($/showMessage) on, skipping empty ones', () => {
+            const { session, sessionManager, bridge } = setupWorkspace('Running');
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const conn = session.ecaServer.connection!;
+            const messages = vi.fn();
+            sessionManager.on('server-message', messages);
+
+            conn.notify('$/showMessage', { type: 'error', message: 'Invalid config.json' });
+            conn.notify('$/showMessage', { type: 'warning', message: '  ' });
+            conn.notify('$/showMessage', {});
+
+            expect(messages.mock.calls.map(([e]) => e)).toEqual([
+                { sessionId: 'ws-a', level: 'error', message: 'Invalid config.json' },
+            ]);
+        });
     });
 
     describe('deleting with undo', () => {

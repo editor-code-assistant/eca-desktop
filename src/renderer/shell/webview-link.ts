@@ -16,14 +16,14 @@
 //
 // Mirror of eca-webview/src/desktop/link.ts — keep both in sync.
 
-import { api, postToWebview } from './api';
+import { api } from './api';
 import type { ShellPreferences } from './api';
 import { getPlatform } from './dom';
 import type { IconName } from './icons';
 import { S, chatById, currentWs } from './state';
 import {
-    addWorkspace, chatMenuItems, exportChat, helpHooks, newChatIn, newChatInCurrent, openChat, openLogs, removeWorkspace,
-    sidebarHooks, sleepIdle, sleepWorkspace, startRename, toggleSidebar,
+    addWorkspace, chatMenuItems, clearCurrentChat, exportChat, helpHooks, newChatIn, newChatInCurrent, openChat, openLogs,
+    removeWorkspace, sidebarHooks, sleepIdle, sleepWorkspace, startRename, toggleSidebar,
 } from './sidebar';
 import type { AnchorRect, MenuAnchor, MenuItem } from './ui';
 import { closeMenu, openMenu, soon, toast } from './ui';
@@ -196,8 +196,8 @@ function topChatMenu(anchor: MenuAnchor, chatId: string): void {
     // Clearing the transcript is a webview action (keeps the chat).
     const exportIdx = items.findIndex((it) => it.id === 'export');
     items.splice(exportIdx + 1, 0, {
-        label: 'Clear messages', icon: 'x', kbd: 'Mod+Shift+K', disabled: c.draft,
-        act: () => postToWebview('chat/clearCurrent'),
+        label: 'Clear messages…', icon: 'x', kbd: 'Mod+Shift+K', disabled: c.draft,
+        act: clearCurrentChat,
     });
     openMenu(anchor, items, { align: 'end', menuFor: `chat:${c.id}` });
 }
