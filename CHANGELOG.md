@@ -197,6 +197,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A draft waits meanwhile: it comes back when the list closes without a
   pick, and goes to the prompt history (↑) when a command replaced it.
   Via eca-webview bump.
+- Long chats open at their newest 50 messages, and older ones load as
+  you scroll up (a "Load earlier messages" button too), without moving
+  what you're reading, down to "Start of the chat". Rolling back and
+  adding a flag change the chat in place instead of reloading all of
+  it, and forks open at their newest messages too. Find says when it
+  only searched the loaded part of a chat; "Search all" loads the rest,
+  then takes you to the match. On ECA 0.166.0+ (the paging alone from
+  0.142.0); older servers keep sending chats whole. Via eca-webview
+  bump.
+- Paths in answers are links: a file of the workspace named in an
+  answer (`src/app.ts`, `src/app.ts:42`, or a Markdown link) shows a
+  peek of it on hover, opens in the side panel's new File tab at that
+  line on click, and in your editor with Ctrl/⌘+click. "Open in"
+  choices: the system's default app (the default), VS Code, Cursor, Zed
+  or a command of your own (Settings › General › Files), reveal in the
+  folder and copy the path. Paths outside the workspace aren't opened,
+  and say so. Tool rows tell what they did with the workspace-relative
+  path ("Edited src/server.ts"; a click previews it at the first
+  change), with their +/− lines, time and status lined up. Via
+  eca-webview bump.
+- Keyboard and screen readers: keyboard focus always shows; F6 /
+  Shift+F6 move between the sidebar, the messages, the composer and the
+  side panel; the sidebar's workspaces and chats are walked with the
+  arrows (Enter opens, →/← fold, Shift+F10 their menu); Ctrl/⌘+↑ from
+  the composer goes to the last message, then ↑/↓, Home/End, Enter (a
+  card opens, a prompt shows its actions) and Esc back. Cards open with
+  their chevron's button, context chips are buttons (Delete removes
+  them), and the inline Retry, Logs and Wake now links are buttons.
+  Screen readers hear a turn start, its answer's first sentence, an
+  approval or a failure as they happen, and each notification, but not
+  every streamed word. Settings › Appearance › Motion (System, Reduce,
+  Full) turns animations down; the shortcuts sheet lists the new keys.
+  Via eca-webview bump.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.
@@ -280,6 +313,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verifies the macOS code signature before a release can go out.
 
 ### Fixed
+- Settings › Models & providers no longer takes the whole Settings page
+  down when a provider comes without models, login state or quota; a
+  section that still breaks says so in its place, with Try again, Copy
+  details and Logs, the rest of Settings working. Via eca-webview bump.
+- A pasted image over 20 MB says it wasn't attached; it used to vanish
+  after the chat waited 30 seconds for it. Via eca-webview bump.
+- Messages that don't fit while a workspace's server starts (over 50)
+  are told in a notice instead of being dropped silently.
 - The side panel's tabs fit a narrow panel, its default 380px width
   included: with a changes count, the task progress and the context use
   showing, the Context tab got cut off. A narrow panel now leaves out
