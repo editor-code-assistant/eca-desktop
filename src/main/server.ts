@@ -27,6 +27,7 @@ import {
     SERVER_RESTART_MAX_ATTEMPTS,
     SERVER_RESTART_BASE_DELAY_MS,
     MIN_SERVER_VERSION,
+    HISTORY_PAGE_SIZE,
     getDataDir,
 } from './constants';
 import type { PreferencesStore } from './preferences-store';
@@ -1198,7 +1199,13 @@ export class EcaServer {
                 capabilities: {
                     codeAssistant: {
                         chat: true,
-                        chatCapabilities: { askQuestion: true },
+                        chatCapabilities: {
+                            askQuestion: true,
+                            // Rollbacks and flags change the transcript in
+                            // place (no clear + full replay), and the chats
+                            // the server makes stream their newest page only.
+                            incrementalUpdates: { historyPageSize: HISTORY_PAGE_SIZE },
+                        },
                     },
                 },
                 workspaceFolders,

@@ -3,7 +3,7 @@
 // ============================================================
 
 import * as path from 'path';
-import type { ChatEntry, ChatOpenedParams, ChatContentReceivedParams, ChatSummary, WorkspaceFolder } from './protocol';
+import type { ChatEntry, ChatHistoryMeta, ChatOpenedParams, ChatContentReceivedParams, ChatSummary, ChatTruncatedParams, WorkspaceFolder } from './protocol';
 
 /** Sentinel ID for the placeholder "New Chat" sidebar entry before a prompt is sent. */
 export const PENDING_CHAT_ID = '__pending_new_chat__';
@@ -14,6 +14,18 @@ export function isBusyStatus(status: string | undefined): boolean {
 }
 
 /**
+ * The last content event of the message `id` names — a prompt or flag
+ * (`contentId`), or a tool call, reasoning… (`id`, over several events).
+ */
+function lastIndexOfMessage(events: ChatContentReceivedParams[], id: string): number {
+    for (let i = events.length - 1; i >= 0; i--) {
+        const content = events[i].content as { contentId?: unknown; id?: unknown } | undefined;
+        if (content?.contentId === id || content?.id === id) return i;
+    }
+    return -1;
+}
+
+/**
  * Manages chat list state for the sidebar and caches chat payloads
  * and content events so the renderer can be rehydrated after reload.
  */
@@ -21,6 +33,12 @@ export class ChatState {
     private entries = new Map<string, ChatEntry>();
     private payloads = new Map<string, ChatOpenedParams>();
     private contentEvents = new Map<string, ChatContentReceivedParams[]>();
+    /**
+     * Chats opened with only their newest messages: where those sit in
+     * the whole history (the webview pages older ones itself). The cached
+     * content events are always the newest, contiguous part of a chat.
+     */
+    private historyMeta = new Map<string, ChatHistoryMeta>();
     private subagentChatIds = new Set<string>();
     /** Subagent chat → the chat that started it (`parentChatId`). */
     private subagentParents = new Map<string, string>();
@@ -416,6 +434,7 @@ export class ChatState {
         this.entries.delete(chatId);
         this.payloads.delete(chatId);
         this.contentEvents.delete(chatId);
+        this.historyMeta.delete(chatId);
         this.pendingApprovals.delete(chatId);
         this.unread.delete(chatId);
         this.hidden.delete(chatId);
@@ -508,12 +527,54 @@ export class ChatState {
 
     pushContentEvent(chatId: string, event: ChatContentReceivedParams): void {
         const events = this.contentEvents.get(chatId) || [];
-        events.push(event);
+        const content = event.content as { type?: string; afterContentId?: unknown } | undefined;
+        if (content?.type === 'flag' && typeof content.afterContentId === 'string') {
+            // A flag added to the history (incrementalUpdates): it goes
+            // right after its message — or nowhere, when that message is
+            // older than what is cached (the webview skips it too).
+            const at = lastIndexOfMessage(events, content.afterContentId);
+            if (at >= 0) events.splice(at + 1, 0, event);
+        } else {
+            events.push(event);
+        }
         this.contentEvents.set(chatId, events);
     }
 
     clearContentEvents(chatId: string): void {
         this.contentEvents.delete(chatId);
+        // A cleared chat starts over: what comes next is all of it, or
+        // tells its own history (a chat/open answer, chat/opened).
+        this.historyMeta.delete(chatId);
+    }
+
+    /**
+     * `chat/truncated`: drop the message `contentId` and everything after
+     * it, or everything after the message `afterContentId`. A message not
+     * cached is older than all that is (the cache is the newest part of
+     * the chat), so then nothing cached stays.
+     */
+    truncateContentEvents(params: ChatTruncatedParams): void {
+        const events = this.contentEvents.get(params.chatId);
+        if (!events) return;
+        const id = params.afterContentId ?? params.contentId;
+        if (!id) return;
+        const at = events.findIndex((e) => (e.content as { contentId?: unknown } | undefined)?.contentId === id);
+        const keep = at < 0 ? 0 : params.afterContentId ? at + 1 : at;
+        this.contentEvents.set(params.chatId, events.slice(0, keep));
+        // None of the messages it was opened with is left.
+        const meta = this.historyMeta.get(params.chatId);
+        if (meta && keep === 0) this.historyMeta.set(params.chatId, { ...meta, returned: 0 });
+    }
+
+    // ── History paging ──
+
+    setHistoryMeta(chatId: string, meta: ChatHistoryMeta | undefined): void {
+        if (meta) this.historyMeta.set(chatId, meta);
+        else this.historyMeta.delete(chatId);
+    }
+
+    getHistoryMeta(chatId: string): ChatHistoryMeta | undefined {
+        return this.historyMeta.get(chatId);
     }
 
     // ── Sidebar list data ──
@@ -573,6 +634,11 @@ export class ChatState {
         }
         for (const events of subagentBatches) {
             sendToRenderer('chat/batchContentReceived', events);
+        }
+        // Chats opened with their newest messages only: the rest is paged.
+        for (const chatId of topLevel) {
+            const meta = this.historyMeta.get(chatId);
+            if (meta) sendToRenderer('chat/historyMeta', { chatId, meta });
         }
     }
 

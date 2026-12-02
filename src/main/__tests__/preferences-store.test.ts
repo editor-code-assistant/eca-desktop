@@ -161,6 +161,16 @@ describe('PreferencesStore', () => {
             expect(next).toEqual({ schemaVersion: 1 });
         });
 
+        it('keeps how files open (a known way, a trimmed custom command) and the motion setting', () => {
+            const store = new PreferencesStore();
+            expect(store.set({ openFilesWith: 'zed' }).openFilesWith).toBe('zed');
+            expect(store.set({ openFilesWith: 'notepad' as never }).openFilesWith).toBeUndefined();
+            expect(store.set({ openFilesCommand: '  subl {file}:{line} ' }).openFilesCommand).toBe('subl {file}:{line}');
+            expect(store.set({ openFilesCommand: '   ' }).openFilesCommand).toBeUndefined();
+            expect(store.set({ motion: 'reduce' }).motion).toBe('reduce');
+            expect(store.set({ motion: 'slow' as never }).motion).toBeUndefined();
+        });
+
         it('keeps what Enter does while ECA works, steer or queue', () => {
             const store = new PreferencesStore();
             expect(store.set({ enterWhileWorking: 'queue' }).enterWhileWorking).toBe('queue');

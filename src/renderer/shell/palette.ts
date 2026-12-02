@@ -392,10 +392,25 @@ const SHORTCUTS: Array<{ group: string; items: Array<[string, string]> }> = [
         ],
     },
     {
+        group: 'Moving around',
+        items: [
+            ['Next / previous area (sidebar, messages, composer, side panel)', 'F6 Shift+F6'],
+            ['Sidebar: walk workspaces and chats', 'Up Down'], ['Sidebar: unfold / fold a workspace', 'Right Left'],
+            ['Sidebar: a row’s menu', 'Shift+F10'],
+        ],
+    },
+    {
         group: 'In a chat',
         items: [
             ['Find in chat', 'Mod+F'], ['Focus the composer', 'Mod+L'], ['Send', 'Enter'], ['New line', 'Shift+Enter'],
-            ['Stop ECA', 'Esc'], ['Commands · context', '/'],
+            ['Stop ECA', 'Esc'], ['Commands · context', '/'], ['Open a file the chat names in your editor', 'Mod+Click'],
+        ],
+    },
+    {
+        group: 'Messages',
+        items: [
+            ['From the composer: the last message', 'Mod+Up'], ['Previous / next message', 'Up Down'],
+            ['First / last loaded message', 'Home End'], ['Open a card · a prompt’s actions', 'Enter'], ['Back to the composer', 'Esc'],
         ],
     },
     {
@@ -403,6 +418,9 @@ const SHORTCUTS: Array<{ group: string; items: Array<[string, string]> }> = [
         items: [['Approve', 'Enter'], ['Approve & remember', 'Shift+Enter'], ['Reject', 'Esc']],
     },
 ];
+
+/** Column of the sheet each group goes in. */
+const LEFT_GROUPS = new Set(['General', 'Workspaces & chats', 'Moving around']);
 
 export function openShortcuts(): void {
     if (hasOverlay('shortcuts')) {
@@ -413,12 +431,16 @@ export function openShortcuts(): void {
 }
 
 registerOverlay('shortcuts', (o) => {
+    // "Up Down": several keys for one line.
+    const keys = (k: string): string => k === '/'
+        ? '<span class="kbds"><kbd class="sh-kbd">/</kbd><kbd class="sh-kbd">@</kbd></span>'
+        : `<span class="kbds">${k.split(' ').map(kbd).join('')}</span>`;
     const col = (gs: typeof SHORTCUTS): string => gs.map((g) => `<div class="kgroup">${esc(g.group)}</div>${g.items.map(([label, k]) =>
-        `<div class="krow"><span>${esc(label)}</span>${k === '/' ? '<span class="kbds"><kbd class="sh-kbd">/</kbd><kbd class="sh-kbd">@</kbd></span>' : kbd(k)}</div>`).join('')}`).join('');
+        `<div class="krow"><span>${esc(label)}</span>${keys(k)}</div>`).join('')}`).join('');
     return `<div class="sh-scrim ${enterCls(o)}">
         <div class="sh-modal sh-sheet" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
             <div class="sh-modal-head"><h2>Keyboard shortcuts</h2><button class="sh-icon-btn sm" data-act="overlayClose" aria-label="Close">${icon('x')}</button></div>
-            <div class="cols"><div>${col(SHORTCUTS.slice(0, 2))}</div><div>${col(SHORTCUTS.slice(2))}</div></div>
+            <div class="cols"><div>${col(SHORTCUTS.filter((g) => LEFT_GROUPS.has(g.group)))}</div><div>${col(SHORTCUTS.filter((g) => !LEFT_GROUPS.has(g.group)))}</div></div>
         </div>
     </div>`;
 });

@@ -74,8 +74,8 @@ export function getPlatform(): Platform {
 export function keyLabel(combo: string): string {
     const mac = platform === 'mac';
     const map: Record<string, string> = mac
-        ? { Mod: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Enter: '↩', Backspace: '⌫', Up: '↑', Down: '↓', Tab: '⇥', Esc: 'Esc' }
-        : { Mod: 'Ctrl', Ctrl: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Enter: 'Enter', Backspace: 'Backspace', Up: '↑', Down: '↓', Tab: 'Tab', Esc: 'Esc' };
+        ? { Mod: '⌘', Ctrl: '⌃', Alt: '⌥', Shift: '⇧', Enter: '↩', Backspace: '⌫', Up: '↑', Down: '↓', Left: '←', Right: '→', Tab: '⇥', Esc: 'Esc' }
+        : { Mod: 'Ctrl', Ctrl: 'Ctrl', Alt: 'Alt', Shift: 'Shift', Enter: 'Enter', Backspace: 'Backspace', Up: '↑', Down: '↓', Left: '←', Right: '→', Tab: 'Tab', Esc: 'Esc' };
     const parts = combo.split('+').map((p) => map[p] ?? p);
     return mac ? parts.join('') : parts.join('+');
 }

@@ -97,7 +97,11 @@ export interface InitializeParams {
     capabilities: {
         codeAssistant: {
             chat: boolean;
-            chatCapabilities?: { askQuestion?: boolean };
+            chatCapabilities?: {
+                askQuestion?: boolean;
+                /** History changes applied in place (`chat/truncated`, flags with `afterContentId`), chats paged. */
+                incrementalUpdates?: { historyPageSize?: number };
+            };
         };
     };
     workspaceFolders: WorkspaceFolder[];
@@ -170,6 +174,46 @@ export interface ChatForkParams {
 /** `chat/fork` answer: the new chat (absent when `contentId` matched nothing). */
 export interface ChatForkResponse {
     chatId?: string;
+    /** The rest of its history, when only its newest messages were streamed. */
+    meta?: ChatHistoryMeta;
+}
+
+/**
+ * Where the loaded part of a chat's history sits in the whole: older
+ * messages are paged with `chat/history` `before: beforeCursor` (null at
+ * the start of the chat).
+ */
+export interface ChatHistoryMeta {
+    total: number;
+    returned: number;
+    beforeCursor: string | null;
+    afterCursor: string | null;
+    compactionCursor: string | null;
+}
+
+/** `chat/history`: a page of a chat's history, answered at once (no streaming). */
+export interface ChatHistoryParams {
+    chatId: string;
+    limit?: number;
+    before?: string;
+    after?: string;
+}
+
+export interface ChatHistoryResponse {
+    contents?: ChatContentReceivedParams[];
+    meta?: ChatHistoryMeta;
+    error?: { code: string; message?: string };
+}
+
+/**
+ * `chat/truncated` (incrementalUpdates): drop a message and all after it
+ * (`contentId`), or all after a message kept (`afterContentId`, like the
+ * flag a chat was rolled back to).
+ */
+export interface ChatTruncatedParams {
+    chatId: string;
+    contentId?: string;
+    afterContentId?: string;
 }
 
 /**
@@ -213,6 +257,10 @@ export interface ChatListResponse {
 
 export interface ChatOpenParams {
     chatId: string;
+    /** Replay only this many of the newest messages (then `meta` tells the rest). */
+    limit?: number;
+    before?: string;
+    after?: string;
 }
 
 export interface ChatOpenResponse {
@@ -220,6 +268,9 @@ export interface ChatOpenResponse {
     found: boolean;
     chatId?: string;
     title?: string;
+    /** With `limit`: where the replayed messages sit in the whole history. */
+    meta?: ChatHistoryMeta;
+    error?: { code: string; message?: string };
 }
 
 export interface QueryContextParams {
@@ -275,6 +326,8 @@ export interface ChatOpenedParams {
     title?: string;
     status?: string;
     parentChatId?: string;
+    /** A chat the server made (fork, side question): only its newest messages follow. */
+    history?: ChatHistoryMeta;
     [key: string]: unknown;
 }
 
@@ -485,6 +538,8 @@ export interface JobsResult {
 
 export interface EditorOpenFileData {
     path: string;
+    /** Line to open it at (editors that take one; 1-based). */
+    line?: number;
 }
 
 export interface EditorOpenUrlData {
@@ -529,9 +584,14 @@ export interface EditorSaveImageData {
     defaultName?: string;
 }
 
+/** Where the pasted image was saved — or why it wasn't (the chat says so). */
 export interface EditorSaveClipboardImageResult {
     requestId: string;
-    path: string;
+    path?: string;
+    error?: 'too-large' | 'failed';
+    /** Bytes, with `too-large`, and the most accepted. */
+    size?: number;
+    max?: number;
 }
 
 // ── Editor: ECA global config ──
@@ -617,6 +677,7 @@ export type IpcMessageType =
     | 'chat/update'
     | 'chat/list'
     | 'chat/open'
+    | 'chat/history'
     | 'chat/toolCallApprove'
     | 'chat/toolCallReject'
     | 'chat/promptStop'
@@ -643,6 +704,9 @@ export type IpcMessageType =
     | 'jobs/readOutput'
     | 'jobs/kill'
     | 'editor/openFile'
+    | 'editor/statPaths'
+    | 'editor/readFile'
+    | 'editor/revealFile'
     | 'editor/openUrl'
     | 'editor/readInput'
     | 'editor/saveFile'

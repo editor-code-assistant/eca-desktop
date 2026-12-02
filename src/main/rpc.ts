@@ -10,6 +10,8 @@ import type {
     ChatUpdateParams,
     ChatListParams, ChatListResponse,
     ChatOpenParams, ChatOpenResponse,
+    ChatHistoryParams, ChatHistoryResponse,
+    ChatTruncatedParams,
     QueryContextParams, QueryContextResult,
     QueryCommandsParams, QueryCommandsResult,
     QueryFilesParams, QueryFilesResult,
@@ -61,6 +63,7 @@ export const chatInlinePrompt = new rpc.RequestType<ChatInlinePromptParams, Chat
 export const chatUpdate = new rpc.RequestType<ChatUpdateParams, void, void>('chat/update');
 export const chatList = new rpc.RequestType<ChatListParams, ChatListResponse, void>('chat/list');
 export const chatOpen = new rpc.RequestType<ChatOpenParams, ChatOpenResponse, void>('chat/open');
+export const chatHistory = new rpc.RequestType<ChatHistoryParams, ChatHistoryResponse, void>('chat/history');
 export const chatQueryContext = new rpc.RequestType<QueryContextParams, QueryContextResult, void>('chat/queryContext');
 export const chatQueryCommands = new rpc.RequestType<QueryCommandsParams, QueryCommandsResult, void>('chat/queryCommands');
 export const chatQueryFiles = new rpc.RequestType<QueryFilesParams, QueryFilesResult, void>('chat/queryFiles');
@@ -71,6 +74,7 @@ export const chatContentReceived = new rpc.NotificationType<ChatContentReceivedP
 export const chatCleared = new rpc.NotificationType<ChatClearedParams>('chat/cleared');
 export const chatDeleted = new rpc.NotificationType<ChatDeletedParams>('chat/deleted');
 export const chatOpened = new rpc.NotificationType<ChatOpenedParams>('chat/opened');
+export const chatTruncated = new rpc.NotificationType<ChatTruncatedParams>('chat/truncated');
 export const chatStatusChanged = new rpc.NotificationType<ChatStatusChangedParams>('chat/statusChanged');
 
 // ── Chat — Notifications (client → server) ──

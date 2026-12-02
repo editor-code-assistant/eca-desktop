@@ -4,6 +4,7 @@
 
 import type { BrowserWindow, IpcMainEvent} from 'electron';
 import { ipcMain, shell } from 'electron';
+import { fileURLToPath } from 'url';
 import type { MessageConnection } from 'vscode-jsonrpc/node';
 import { EcaServerStatus } from './server';
 import type { ChatState} from './chat-state';
@@ -16,7 +17,9 @@ import { dispatch, dispatchLocal } from './router';
 import type { IpcMessage, ToolServerUpdatedParams, ChatEntry, ChatContentReceivedParams, AskQuestionResult } from './protocol';
 import * as rpc from './rpc';
 import type { SessionManager, Session } from './session-manager';
-import { CONTENT_BATCH_MS, CONTENT_BATCH_MAX_EVENTS } from './constants';
+import { CONTENT_BATCH_MS, CONTENT_BATCH_MAX_EVENTS, HISTORY_PAGE_SIZE } from './constants';
+import { dispatchFileRoute } from './file-links';
+import type { Preferences } from './preferences-store';
 
 /** Optional stores the bridge keeps in sync (absent in unit tests). */
 export interface BridgeDeps {
@@ -24,6 +27,8 @@ export interface BridgeDeps {
     chatMeta?: ChatMetaStore;
     /** Last known chat list per workspace, so sleeping workspaces list chats. */
     chatCache?: ChatCache;
+    /** The app preferences (how files named in the chat open). */
+    preferences?: () => Preferences;
 }
 
 // Webview messages that must not wake a sleeping workspace on their own:
@@ -118,7 +123,7 @@ export function createBridge(
     sessionManager: SessionManager,
     deps: BridgeDeps = {},
 ) {
-    const { chatMeta, chatCache } = deps;
+    const { chatMeta, chatCache, preferences } = deps;
 
     // Connections whose `chat/list` has been merged into the sidebar —
     // keyed by connection so an auto-restarted server (new connection)
@@ -248,6 +253,15 @@ export function createBridge(
 
     function getActiveChatState(): ChatState | undefined {
         return getActiveSession()?.chatState;
+    }
+
+    /** A session's workspace folder as a filesystem path (none when its URI isn't a file one). */
+    function workspaceRoots(session: Session): string[] {
+        try {
+            return [fileURLToPath(session.workspaceFolder.uri)];
+        } catch {
+            return [];
+        }
     }
 
     // ── Helper: send to renderer ──
@@ -598,6 +612,15 @@ export function createBridge(
             sendToRenderer('chat/cleared', params);
         });
 
+        // A rollback (incrementalUpdates): the transcript loses its end,
+        // in place — the webview re-opens the chat when the message isn't
+        // loaded there.
+        conn.onNotification(rpc.chatTruncated, (params) => {
+            if (!params?.chatId) return;
+            session.chatState.truncateContentEvents(params);
+            sendToRenderer('chat/truncated', params);
+        });
+
         conn.onNotification(rpc.chatDeleted, (params) => {
             forgetChat(session, params.chatId);
         });
@@ -611,6 +634,9 @@ export function createBridge(
                 }
 
                 session.chatState.cachePayload(params.chatId, params);
+                // A chat the server made (a fork, a side question): its
+                // newest messages follow, older ones are paged.
+                if (params.history) session.chatState.setHistoryMeta(params.chatId, params.history);
 
                 // Only add sidebar entry and change selection for non-subagent chats
                 if (!session.chatState.isSubagent(params.chatId)) {
@@ -822,9 +848,12 @@ export function createBridge(
     // queued for too long.
     const notReadyQueue = new Map<string, IpcMessage[]>();
     const MAX_QUEUED_MESSAGES = 50;
+    /** Workspaces told their queue is full, until it's replayed. */
+    const queueFullTold = new Set<string>();
 
     sessionManager.on('session-removed', (sessionId: string) => {
         notReadyQueue.delete(sessionId);
+        queueFullTold.delete(sessionId);
     });
 
     function queueNotReadyMessage(sessionId: string, message: IpcMessage, opts: { dedupe?: boolean } = {}): void {
@@ -837,6 +866,14 @@ export function createBridge(
         }
         if (queue.length >= MAX_QUEUED_MESSAGES) {
             console.warn('[Bridge] Server not ready and queue full, dropping message:', message.type);
+            // Said once per wait (not per dropped message), in a toast.
+            if (!queueFullTold.has(sessionId)) {
+                queueFullTold.add(sessionId);
+                const name = sessionManager.getSession(sessionId)?.workspaceFolder.name ?? 'This workspace';
+                if (!mainWindow.isDestroyed()) {
+                    mainWindow.webContents.send('workspace-event', { type: 'queue-full', workspaceId: sessionId, name, dropped: message.type });
+                }
+            }
             return;
         }
         queue.push(message);
@@ -845,6 +882,7 @@ export function createBridge(
     }
 
     async function flushNotReadyQueue(sessionId: string): Promise<void> {
+        queueFullTold.delete(sessionId);
         const queued = notReadyQueue.get(sessionId);
         if (!queued || queued.length === 0) return;
         notReadyQueue.delete(sessionId);
@@ -957,6 +995,10 @@ export function createBridge(
         // each prompt carries its trust and chats persist theirs through
         // `chat/update`. Must not wake a sleeping workspace.
         if (message.type === 'server/setTrust') return;
+
+        // Files the chat names (links in answers, tool cards): checked,
+        // previewed and opened inside the workspace, server or not.
+        if (dispatchFileRoute({ sendToRenderer, roots: workspaceRoots(session), preferences: () => preferences?.() }, message)) return;
 
         const conn = session.ecaServer.connection ?? null;
 
@@ -1171,8 +1213,14 @@ export function createBridge(
             return;
         }
         pendingOpens.delete(session.id);
-        conn.sendRequest(rpc.chatOpen, { chatId })
+        // The newest messages only: older ones are paged in by the webview
+        // as the reader scrolls up (servers before paging replay it all).
+        conn.sendRequest(rpc.chatOpen, { chatId, limit: HISTORY_PAGE_SIZE })
             .then((result) => {
+                if (result?.found && result.meta && conn === session.ecaServer.connection) {
+                    session.chatState.setHistoryMeta(chatId, result.meta);
+                    sendToRenderer('chat/historyMeta', { chatId, meta: result.meta });
+                }
                 if (!result?.found && conn === session.ecaServer.connection) {
                     // Deleted from another ECA client meanwhile: drop it
                     // here too instead of showing it as opening forever.

@@ -21,6 +21,11 @@ const F = {
     query: '',
     index: 0,
     ranges: [] as Range[],
+    /**
+     * "Search all" found nothing in the loaded part: once the rest is in,
+     * go to the match nearest to it (the newest one).
+     */
+    revealWhenLoaded: false,
 };
 
 let observer: MutationObserver | null = null;
@@ -64,7 +69,8 @@ function render(): void {
         <span class="count" id="sh-find-count" aria-live="polite"></span>
         <button class="sh-icon-btn xs" data-act="findPrev" data-tip="Previous" data-kbd="Shift+Enter" aria-label="Previous match">${icon('chevUp')}</button>
         <button class="sh-icon-btn xs" data-act="findNext" data-tip="Next" data-kbd="Enter" aria-label="Next match">${icon('chevDown')}</button>
-        <button class="sh-icon-btn xs" data-act="findClose" data-tip="Close" data-kbd="Esc" aria-label="Close">${icon('x')}</button>`;
+        <button class="sh-icon-btn xs" data-act="findClose" data-tip="Close" data-kbd="Esc" aria-label="Close">${icon('x')}</button>
+        <div class="scope" id="sh-find-scope" hidden></div>`;
     place(el);
 }
 
@@ -72,7 +78,44 @@ function updateCount(): void {
     const el = $('#sh-find-count');
     if (!el) return;
     if (!F.query.trim()) el.textContent = '';
-    else el.textContent = F.ranges.length ? `${F.index + 1} of ${F.ranges.length}${F.ranges.length >= MAX_MATCHES ? '+' : ''}` : 'No results';
+    else el.textContent = F.ranges.length
+        ? `${(F.index + 1).toLocaleString()} of ${F.ranges.length.toLocaleString()}${F.ranges.length >= MAX_MATCHES ? '+' : ''}`
+        : 'No results';
+    updateScope();
+}
+
+/**
+ * A long chat shows its newest messages first (older ones come as the
+ * reader scrolls up): the transcript tells (`data-history`) whether only
+ * part of it is loaded, and how much.
+ */
+function loadedPart(): { state: string | null; loaded: number; total: number } {
+    const box = transcript();
+    return {
+        state: box?.dataset.history ?? null,
+        loaded: Number(box?.dataset.historyLoaded) || 0,
+        total: Number(box?.dataset.historyTotal) || 0,
+    };
+}
+
+/** Under the field: only the loaded part was searched — "Search all" loads the rest first. */
+function updateScope(): void {
+    const el = $('#sh-find-scope');
+    if (!el) return;
+    const part = loadedPart();
+    const of = part.total > part.loaded ? ` of ${part.total.toLocaleString()}` : '';
+    let html = '';
+    if (part.state === 'loading-all') {
+        const count = part.loaded ? ` ${part.loaded.toLocaleString()}${of} messages` : '';
+        html = `<span class="sh-spinner" aria-hidden="true"></span><span>Loading the whole chat…${count}</span>`;
+    } else if (part.state === 'partial' && F.query.trim()) {
+        const loaded = part.loaded ? `the ${part.loaded.toLocaleString()} loaded` : 'the loaded';
+        html = `<span>Searched ${loaded}${of} messages</span><button type="button" class="sh-link" data-act="findAll">Search all</button>`;
+    }
+    if (el.dataset.html === html) return; // unchanged: keep focus on its button
+    el.dataset.html = html;
+    el.innerHTML = html;
+    el.hidden = !html;
 }
 
 function collectRanges(root: HTMLElement, q: string): Range[] {
@@ -127,12 +170,29 @@ function reveal(): void {
     }
 }
 
-/** Search again (query changed, or the transcript did). */
+/**
+ * Search again (query changed, or the transcript did). The current match
+ * stays current when it is still there, wherever it moved to — e.g. older
+ * messages coming in above it.
+ */
 function search(scroll: boolean): void {
     const q = F.query.trim().toLowerCase();
     const box = transcript();
+    const current = F.ranges[F.index];
+    const at = current ? { node: current.startContainer, offset: current.startOffset } : null;
     F.ranges = q && box ? collectRanges(box, q) : [];
+    if (at) {
+        const same = F.ranges.findIndex((r) => r.startContainer === at.node && r.startOffset === at.offset);
+        if (same >= 0) F.index = same;
+    }
     if (F.index >= F.ranges.length) F.index = 0;
+    if (F.revealWhenLoaded && loadedPart().state !== 'loading-all') {
+        F.revealWhenLoaded = false;
+        if (F.ranges.length) {
+            F.index = F.ranges.length - 1;
+            scroll = true;
+        }
+    }
     paint();
     updateCount();
     if (scroll) reveal();
@@ -158,7 +218,11 @@ function observe(): void {
             search(false);
         }, 250);
     });
-    observer.observe(root, { childList: true, subtree: true, characterData: true });
+    observer.observe(root, {
+        childList: true, subtree: true, characterData: true,
+        // How much of a long chat is loaded (see loadedPart).
+        attributes: true, attributeFilter: ['data-history', 'data-history-loaded'],
+    });
 }
 
 export function openFind(): void {
@@ -185,6 +249,7 @@ export function openFind(): void {
 export function closeFind(refocus = true): void {
     if (!F.open) return;
     F.open = false;
+    F.revealWhenLoaded = false;
     observer?.disconnect();
     observer = null;
     clearPaint();
@@ -210,6 +275,7 @@ function step(d: number): void {
 INPUT.find = (el) => {
     F.query = (el as HTMLInputElement).value;
     F.index = 0;
+    F.ranges = []; // a new query starts at its first match
     search(true);
 };
 
@@ -230,6 +296,13 @@ KEYS.find = (_el, ev) => {
 ACT.findNext = () => step(1);
 ACT.findPrev = () => step(-1);
 ACT.findClose = () => closeFind();
+// The webview loads every older page of the chat; the search follows as
+// they come in (the transcript changes), the current match staying put.
+ACT.findAll = () => {
+    F.revealWhenLoaded = F.ranges.length === 0;
+    window.dispatchEvent(new CustomEvent('eca-desktop:load-all-history'));
+    $<HTMLInputElement>('#sh-find-input')?.focus();
+};
 
 window.addEventListener('resize', () => {
     if (F.open) place(bar());

@@ -14,6 +14,7 @@ import type { ShellCommand, ShellPreferences, WorkspaceEvent } from './shell/api
 import { detectPlatform, setPlatform } from './shell/dom';
 import { installDropZone } from './shell/empty';
 import { openFind, toggleFind } from './shell/find';
+import './shell/areas';
 import { chatViewed, installNotifications } from './shell/notify';
 import { isOnboardingOpen, refreshOnboarding, startOnboarding } from './shell/onboarding';
 import { openPalette, openShortcuts, paletteHooks, togglePalette } from './shell/palette';
@@ -117,6 +118,10 @@ function applyPrefs(prefs: ShellPreferences | undefined): void {
     if (!prefs) return;
     S.prefs = prefs;
     S.loaded.prefs = true;
+    // Motion (Settings › Appearance): the shell's and the webview's CSS
+    // read it; no attribute = follow the OS.
+    if (prefs.motion === 'reduce' || prefs.motion === 'full') document.documentElement.setAttribute('data-motion', prefs.motion);
+    else document.documentElement.removeAttribute('data-motion');
     if (typeof prefs.sidebarCollapsed === 'boolean') S.collapsed = prefs.sidebarCollapsed;
     soon('sidebar');
     broadcastState(); // Settings shows them
@@ -184,6 +189,15 @@ if (api) {
                 title: event.reason === 'not-found' ? 'Folder not found' : 'Not a folder',
                 text: `${event.path} can't be opened as a workspace.`,
                 timeout: 6000,
+            });
+        } else if (event.type === 'queue-full') {
+            toast({
+                kind: 'approval',
+                icon: 'alert',
+                title: `${event.name} is still starting`,
+                text: 'It got more requests than it can hold until its server is ready, so the latest ones were dropped. Try again once it’s running.',
+                actions: [{ label: 'Logs', act: () => openWebviewRoute('/settings', { tab: 'logs' }) }],
+                timeout: 9000,
             });
         }
     });

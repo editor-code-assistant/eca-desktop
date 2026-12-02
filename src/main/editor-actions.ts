@@ -14,9 +14,7 @@ import {
 } from 'jsonc-parser';
 import { MIME_TO_EXTENSION, getGlobalConfigPath } from './constants';
 import { isAllowedExternalUrl } from './security/url-allowlist';
-import { isWithinRoots } from './security/path-scope';
 import type {
-    EditorOpenFileData,
     EditorOpenUrlData,
     EditorSaveFileData,
     EditorSaveClipboardImageData,
@@ -26,23 +24,6 @@ import type {
     EditorWriteGlobalConfigData,
     EditorWriteGlobalConfigResult,
 } from './protocol';
-
-export function openFile(data: EditorOpenFileData, workspaceRoots?: string[]): void {
-    // Path-scope check: when the caller provided workspace roots, refuse
-    // paths outside of them. Back-compat: when roots are omitted (e.g.
-    // legacy callers that haven't been migrated) the original behavior
-    // is preserved so we don't regress existing flows.
-    if (workspaceRoots && workspaceRoots.length > 0) {
-        if (!isWithinRoots(data.path, workspaceRoots)) {
-            console.warn(
-                '[EditorActions] openFile refused — path outside workspace roots:',
-                data.path,
-            );
-            return;
-        }
-    }
-    shell.openPath(data.path);
-}
 
 export function openUrl(data: EditorOpenUrlData): void {
     // Allowlist check — reject javascript:, file:, vscode:, and any
@@ -92,23 +73,33 @@ export async function pickPaths(mainWindow: BrowserWindow, data: { kind: 'files'
 // Cap clipboard image size at 20 MB after base64 decoding. Anything
 // bigger is almost certainly a mis-paste (e.g. a huge buffer) rather
 // than a legitimate screenshot, and writing it would waste disk/IPC.
-const MAX_CLIPBOARD_IMAGE_BYTES = 20 * 1_048_576;
+export const MAX_CLIPBOARD_IMAGE_BYTES = 20 * 1_048_576;
 
 // Several images pasted at once arrive within the same millisecond: a
 // counter keeps their temp files apart.
 let clipboardImageSeq = 0;
 
-export function saveClipboardImage(data: EditorSaveClipboardImageData): EditorSaveClipboardImageResult | null {
+/**
+ * Saves a pasted image to a temp file for the chat to attach. Always
+ * answers (the webview waits for it): the file, or why there's none.
+ */
+export function saveClipboardImage(data: EditorSaveClipboardImageData): EditorSaveClipboardImageResult {
     const { base64Data, mimeType, requestId } = data;
     const ext = MIME_TO_EXTENSION[mimeType] || 'png';
     const tmpPath = path.join(os.tmpdir(), `eca-screenshot-${Date.now()}-${++clipboardImageSeq}.${ext}`);
 
-    const buffer = Buffer.from(base64Data, 'base64');
+    // Checked before decoding too: base64 takes 4 characters per 3 bytes.
+    const decodedSize = typeof base64Data === 'string' ? Math.floor((base64Data.length * 3) / 4) : 0;
+    if (decodedSize > MAX_CLIPBOARD_IMAGE_BYTES + 2) {
+        console.warn(`[EditorActions] saveClipboardImage refused — image too large (~${decodedSize} bytes, max ${MAX_CLIPBOARD_IMAGE_BYTES})`);
+        return { requestId, error: 'too-large', size: decodedSize, max: MAX_CLIPBOARD_IMAGE_BYTES };
+    }
+    const buffer = Buffer.from(typeof base64Data === 'string' ? base64Data : '', 'base64');
     if (buffer.length > MAX_CLIPBOARD_IMAGE_BYTES) {
         console.warn(
             `[EditorActions] saveClipboardImage refused — image too large (${buffer.length} bytes, max ${MAX_CLIPBOARD_IMAGE_BYTES})`,
         );
-        return null;
+        return { requestId, error: 'too-large', size: buffer.length, max: MAX_CLIPBOARD_IMAGE_BYTES };
     }
 
     try {
@@ -116,7 +107,7 @@ export function saveClipboardImage(data: EditorSaveClipboardImageData): EditorSa
         return { requestId, path: tmpPath };
     } catch (err) {
         console.error('[EditorActions] Failed to save clipboard image:', err);
-        return null;
+        return { requestId, error: 'failed' };
     }
 }
 

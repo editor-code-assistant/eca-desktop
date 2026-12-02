@@ -162,6 +162,66 @@ describe('ChatState', () => {
         });
     });
 
+    describe('long chats (incrementalUpdates)', () => {
+        const ev = (content: Record<string, unknown>, role = 'assistant') =>
+            ({ chatId: 'chat-1', role, content }) as unknown as ChatContentReceivedParams;
+        const replayed = (s: ChatState) => {
+            const out: Array<Record<string, unknown>> = [];
+            s.replayChats((type, data) => {
+                if (type === 'chat/batchContentReceived') out.push(...(data as Array<{ content: Record<string, unknown> }>).map((e) => e.content));
+            });
+            return out;
+        };
+        const meta = { total: 1200, returned: 50, beforeCursor: 'b', afterCursor: null, compactionCursor: null };
+
+        beforeEach(() => {
+            state.pushContentEvent('chat-1', ev({ type: 'text', text: 'one', contentId: 'u1' }, 'user'));
+            state.pushContentEvent('chat-1', ev({ type: 'toolCallPrepare', id: 't1' }));
+            state.pushContentEvent('chat-1', ev({ type: 'toolCalled', id: 't1' }));
+            state.pushContentEvent('chat-1', ev({ type: 'text', text: 'answer one' }));
+            state.pushContentEvent('chat-1', ev({ type: 'text', text: 'two', contentId: 'u2' }, 'user'));
+            state.pushContentEvent('chat-1', ev({ type: 'text', text: 'answer two' }));
+        });
+
+        it('drops a rolled-back prompt and all after it', () => {
+            state.truncateContentEvents({ chatId: 'chat-1', contentId: 'u2' });
+            expect(replayed(state).map((c) => c.text ?? c.type)).toEqual(['one', 'toolCallPrepare', 'toolCalled', 'answer one']);
+        });
+
+        it('keeps the flag rolled back to, dropping what came after it', () => {
+            state.pushContentEvent('chat-1', ev({ type: 'flag', text: 'Before two', contentId: 'f1', afterContentId: 'u1' }, 'system'));
+            state.truncateContentEvents({ chatId: 'chat-1', afterContentId: 'f1' });
+            expect(replayed(state).map((c) => c.text ?? c.type)).toEqual(['one', 'Before two']);
+        });
+
+        it('drops everything cached when the message is older than the cache', () => {
+            state.setHistoryMeta('chat-1', meta);
+            state.truncateContentEvents({ chatId: 'chat-1', contentId: 'u0-on-an-older-page' });
+            expect(replayed(state)).toEqual([]);
+            // The page it was opened with is gone: none of it is loaded.
+            expect(state.getHistoryMeta('chat-1')).toEqual({ ...meta, returned: 0 });
+        });
+
+        it('puts an added flag right after its message, or nowhere when it is not cached', () => {
+            state.pushContentEvent('chat-1', ev({ type: 'flag', text: 'After the read', contentId: 'f1', afterContentId: 't1' }, 'system'));
+            state.pushContentEvent('chat-1', ev({ type: 'flag', text: 'Lost', contentId: 'f2', afterContentId: 'nope' }, 'system'));
+            expect(replayed(state).map((c) => c.text ?? c.type))
+                .toEqual(['one', 'toolCallPrepare', 'toolCalled', 'After the read', 'answer one', 'two', 'answer two']);
+        });
+
+        it('replays where the cached messages sit in the history, until the chat is cleared', () => {
+            state.setHistoryMeta('chat-1', meta);
+            const sendFn = vi.fn();
+            state.replayChats(sendFn);
+            const types = sendFn.mock.calls.map((c) => c[0]);
+            expect(types.indexOf('chat/historyMeta')).toBeGreaterThan(types.indexOf('chat/batchContentReceived'));
+            expect(sendFn).toHaveBeenCalledWith('chat/historyMeta', { chatId: 'chat-1', meta });
+
+            state.clearContentEvents('chat-1');
+            expect(state.getHistoryMeta('chat-1')).toBeUndefined();
+        });
+    });
+
     describe('rehydrate', () => {
         it('should send workspace folders first', () => {
             const sendFn = vi.fn();

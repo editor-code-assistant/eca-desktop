@@ -4,7 +4,7 @@
 
 import { api, openWebviewRoute, postToWebview } from './api';
 import type { WorkspaceInfo } from './api';
-import { $, esc, fileManagerName, initials, kbd, relTime } from './dom';
+import { $, $$, esc, fileManagerName, initials, kbd, relTime } from './dom';
 import { icon, logo } from './icons';
 import type { Chat } from './state';
 import {
@@ -223,7 +223,7 @@ function wsHTML(ws: WorkspaceInfo): string {
     }
 
     return `<div class="ws ${ws.status} ${expanded ? 'expanded' : ''} ${isCur ? 'current' : ''}" data-ws="${esc(ws.id)}">
-        <div class="ws-row ${S.menuFor === `ws:${ws.id}` ? 'menu-open' : ''}" data-act="toggleWs" data-id="${esc(ws.id)}" data-ctx="wsMenu">
+        <div class="ws-row ${S.menuFor === `ws:${ws.id}` ? 'menu-open' : ''}" id="sb-ws-${esc(ws.id)}" role="button" tabindex="0" aria-expanded="${expanded}" data-keys="sbRow" data-act="toggleWs" data-id="${esc(ws.id)}" data-ctx="wsMenu">
             <span class="chev">${icon('chevRight', 'xs')}</span>
             <span class="ws-status" data-tip="${esc(statusTip(ws))}">${ws.status === 'starting' ? '<span class="sh-spinner small"></span>' : wsDot(ws)}</span>
             <span class="ws-name" data-tip="${esc(ws.path)}">${esc(ws.name)}</span>
@@ -269,7 +269,9 @@ function chatRowHTML(c: Chat, opts: { pinned?: boolean } = {}): string {
         ? `<input id="sb-rename-input" class="cr-rename" value="${esc(S.renaming!.value)}" data-keys="rename" data-input="renameInput" spellcheck="false" autocomplete="off" data-select-all aria-label="Chat title">`
         : `<span class="cr-title">${esc(c.title)}</span>`;
 
-    return `<div class="${cls}" data-act="openChat" data-id="${esc(c.id)}" data-ctx="chatMenu" title="${esc(c.title)}">
+    // Keyboard: the open chat is a Tab stop, the arrows walk the rows (an id
+    // keeps the focus across re-renders, see preserveFocus).
+    return `<div class="${cls}" id="sb-${opts.pinned ? 'pin' : 'chat'}-${esc(c.id)}" role="button" tabindex="${active ? 0 : -1}"${active ? ' aria-current="true"' : ''} data-keys="sbRow" data-act="openChat" data-id="${esc(c.id)}" data-ctx="chatMenu" title="${esc(c.title)}">
         <span class="cr-status">${chatStatusIcon(c, opts.pinned)}</span>
         ${title}
         ${renaming ? '' : meta}
@@ -652,6 +654,53 @@ ACT.chatMenu = (el) => {
 CTX.chatMenu = (el, ev) => {
     const c = chatById(el.dataset.id);
     if (c) openMenu({ x: ev.clientX, y: ev.clientY }, chatMenuItems(c), { menuFor: `chat:${c.id}` });
+};
+
+/**
+ * The sidebar's rows from the keyboard: ↑/↓ (Home/End) walk the
+ * workspaces and chats, Enter or Space opens a chat / folds a workspace,
+ * →/← unfold / fold it, Shift+F10 or the Menu key opens the row's menu.
+ * Keys on the buttons inside a row are theirs.
+ */
+KEYS.sbRow = (el, ev) => {
+    if (ev.target !== el) return false;
+    const rows = $$<HTMLElement>('#sidebar .chat-row, #sidebar .ws-row').filter((r) => r.offsetParent !== null);
+    const at = rows.indexOf(el);
+    const go = (i: number): boolean => {
+        ev.preventDefault();
+        rows[Math.max(0, Math.min(rows.length - 1, i))]?.focus();
+        return true;
+    };
+    // The row's click and context-menu handlers, as if clicked once.
+    const asClick = { target: el, detail: 1 } as unknown as MouseEvent;
+    switch (ev.key) {
+        case 'ArrowDown': return go(at + 1);
+        case 'ArrowUp': return go(at - 1);
+        case 'Home': return go(0);
+        case 'End': return go(rows.length - 1);
+        case 'Enter':
+        case ' ':
+            ev.preventDefault();
+            ACT[el.dataset.act!]?.(el, asClick);
+            return true;
+        case 'ArrowRight':
+        case 'ArrowLeft': {
+            if (!el.classList.contains('ws-row')) return false;
+            ev.preventDefault();
+            const open = el.getAttribute('aria-expanded') === 'true';
+            if ((ev.key === 'ArrowRight') !== open) ACT.toggleWs?.(el, asClick);
+            return true;
+        }
+        case 'ContextMenu':
+        case 'F10': {
+            if (ev.key === 'F10' && !ev.shiftKey) return false;
+            ev.preventDefault();
+            const r = el.getBoundingClientRect();
+            CTX[el.dataset.ctx!]?.(el, { target: el, clientX: r.left + 24, clientY: r.bottom } as unknown as MouseEvent);
+            return true;
+        }
+    }
+    return false;
 };
 
 ACT.openAttention = (el) => {

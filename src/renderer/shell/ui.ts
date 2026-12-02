@@ -566,7 +566,31 @@ function installToastHover(host: HTMLElement): void {
     });
 }
 
+/**
+ * Screen readers hear each new toast once — the toast list itself is
+ * redrawn as a whole, so it can't be a live region. Failures interrupt
+ * (assertive), the rest waits its turn (polite).
+ */
+function announceToast(opts: ToastOptions): void {
+    const urgent = opts.kind === 'danger';
+    const id = urgent ? 'sh-live-alert' : 'sh-live-status';
+    let el = document.getElementById(id);
+    if (!el) {
+        el = document.createElement('div');
+        el.id = id;
+        el.className = 'sh-sr-only';
+        el.setAttribute('role', urgent ? 'alert' : 'status');
+        el.setAttribute('aria-live', urgent ? 'assertive' : 'polite');
+        document.body.appendChild(el);
+    }
+    const text = [opts.title, opts.text].filter(Boolean).join('. ');
+    const host = el;
+    host.textContent = '';
+    window.setTimeout(() => { host.textContent = text; }, 60);
+}
+
 export function toast(opts: ToastOptions): number {
+    announceToast(opts);
     const t: Toast = {
         kind: '', icon: 'info', text: '', actions: [], timeout: 6000, ...opts,
         id: toastSeq++, created: Date.now(), remaining: 0, armedAt: null,

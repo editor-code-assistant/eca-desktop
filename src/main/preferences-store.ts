@@ -65,6 +65,15 @@ export const VALID_DELETE_MODES: ReadonlyArray<DeleteMode> = ['undo', 'confirm']
 export type EnterWhileWorking = 'steer' | 'queue';
 export const VALID_ENTER_WHILE_WORKING: ReadonlyArray<EnterWhileWorking> = ['steer', 'queue'];
 
+/** How a file the chat names opens (Ctrl/⌘+click, "Open"): the system's
+ *  default app, an editor at the line, or the user's own command. */
+export type OpenFilesWith = 'system' | 'vscode' | 'cursor' | 'zed' | 'custom';
+export const VALID_OPEN_FILES_WITH: ReadonlyArray<OpenFilesWith> = ['system', 'vscode', 'cursor', 'zed', 'custom'];
+
+/** Animations: follow the system's reduced-motion setting, or force it. */
+export type MotionPref = 'system' | 'reduce' | 'full';
+export const VALID_MOTION: ReadonlyArray<MotionPref> = ['system', 'reduce', 'full'];
+
 /** Sidebar workspace order. `manual` keeps the order workspaces were added / moved to. */
 export type WorkspaceSort = 'manual' | 'name' | 'recent';
 export const VALID_WORKSPACE_SORTS: ReadonlyArray<WorkspaceSort> = ['manual', 'name', 'recent'];
@@ -130,6 +139,14 @@ export interface Preferences {
     /** What Enter does while ECA works (read by the chat webview). When
      *  unset, defaults to `steer`. */
     enterWhileWorking?: EnterWhileWorking;
+    /** How files named in the chat open. When unset, `system` (the
+     *  system's default app for the file). */
+    openFilesWith?: OpenFilesWith;
+    /** The command of `openFilesWith: 'custom'`, e.g. `idea --line {line} {file}`
+     *  ({file}, {line}, {column} are filled in; the file goes last when absent). */
+    openFilesCommand?: string;
+    /** Animations. When unset, `system` (follows reduced motion). */
+    motion?: MotionPref;
     /** Sidebar workspace order. When unset, defaults to `manual`. */
     workspaceSort?: WorkspaceSort;
     /** Hide sleeping workspaces from the sidebar (the current one always
@@ -245,6 +262,15 @@ export function normalizePreferences(input: Record<string, unknown>): Preference
     if (merged.enterWhileWorking !== undefined && !isOneOf(VALID_ENTER_WHILE_WORKING, merged.enterWhileWorking)) {
         delete merged.enterWhileWorking;
     }
+    if (merged.openFilesWith !== undefined && !isOneOf(VALID_OPEN_FILES_WITH, merged.openFilesWith)) {
+        delete merged.openFilesWith;
+    }
+    if (merged.openFilesCommand !== undefined) {
+        const command = typeof merged.openFilesCommand === 'string' ? merged.openFilesCommand.trim().slice(0, 500) : '';
+        if (command) merged.openFilesCommand = command;
+        else delete merged.openFilesCommand;
+    }
+    if (merged.motion !== undefined && !isOneOf(VALID_MOTION, merged.motion)) delete merged.motion;
     if (merged.workspaceSort !== undefined && !isOneOf(VALID_WORKSPACE_SORTS, merged.workspaceSort)) {
         delete merged.workspaceSort;
     }

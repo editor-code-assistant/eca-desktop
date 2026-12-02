@@ -181,7 +181,8 @@ function confirmFromWebview(detail: ActionDetail): void {
     const files = Array.isArray(detail.files) ? detail.files as Array<Record<string, unknown>> : [];
     const fileRows = files.slice(0, 50).map((f) => `<div class="sh-cf-file"><span class="p">${esc(str(f.path))}</span>`
         + `<span class="add">+${Number(f.added) || 0}</span><span class="del">−${Number(f.removed) || 0}</span></div>`).join('');
-    const more = files.length > 50 ? `<div class="sh-cf-file more">and ${files.length - 50} more</div>` : '';
+    const rest = files.length - 50;
+    const more = rest > 0 ? `<div class="sh-cf-file more">… and ${rest.toLocaleString()} more ${rest === 1 ? 'file' : 'files'}</div>` : '';
     const caveat = str(detail.caveat);
     const alt = str(detail.altLabel);
     const body = `<p class="sh-cf-text">${esc(str(detail.text))}</p>`

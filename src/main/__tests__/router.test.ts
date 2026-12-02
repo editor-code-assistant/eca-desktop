@@ -10,7 +10,6 @@ import type { IpcMessage } from '../protocol';
 // hoist time. Using a regular `const` would crash with a TDZ error.
 
 const editorActionsMock = vi.hoisted(() => ({
-    openFile: vi.fn(),
     openUrl: vi.fn(),
     saveFile: vi.fn(async () => {}),
     saveClipboardImage: vi.fn(() => null),
@@ -51,6 +50,7 @@ function makeCtx(overrides: Partial<RouteContext> = {}): {
         expectBackgroundOpen: ReturnType<typeof vi.fn>;
         clearBackgroundOpens: ReturnType<typeof vi.fn>;
         markAside: ReturnType<typeof vi.fn>;
+        setHistoryMeta: ReturnType<typeof vi.fn>;
     };
     mainWindow: {
         isDestroyed: () => boolean;
@@ -73,6 +73,7 @@ function makeCtx(overrides: Partial<RouteContext> = {}): {
         expectBackgroundOpen: vi.fn(),
         clearBackgroundOpens: vi.fn(),
         markAside: vi.fn(),
+        setHistoryMeta: vi.fn(),
     };
     const mainWindow = {
         isDestroyed: () => false,
@@ -396,6 +397,44 @@ describe('router.dispatch', () => {
         });
     });
 
+    describe('long chats: chat/open and chat/history', () => {
+        const meta = { total: 1200, returned: 50, beforeCursor: 'b50', afterCursor: null, compactionCursor: null };
+
+        it('opens a chat with its newest page and tells the webview where it sits', async () => {
+            const { ctx, conn, sendToRenderer, chatState } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ found: true, chatId: 'c', meta });
+            await dispatch(ctx, { type: 'chat/open' as never, data: { chatId: 'c', requestId: 'r1' } });
+            const [method, params] = conn.sendRequest.mock.calls[0];
+            expect(method?.method ?? method).toBe('chat/open');
+            expect(params).toEqual({ chatId: 'c', limit: 50 });
+            expect(chatState.setHistoryMeta).toHaveBeenCalledWith('c', meta);
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/historyMeta', { chatId: 'c', meta });
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/open', expect.objectContaining({ requestId: 'r1', found: true, meta }));
+        });
+
+        it('passes the window the webview asks for', async () => {
+            const { ctx, conn } = makeCtx();
+            conn.sendRequest.mockResolvedValue({ found: true });
+            await dispatch(ctx, { type: 'chat/open' as never, data: { chatId: 'c', limit: 20, before: 'x', requestId: 'r1' } });
+            expect(conn.sendRequest.mock.calls[0][1]).toEqual({ chatId: 'c', limit: 20, before: 'x' });
+        });
+
+        it('forwards a page request and its answer, errors included', async () => {
+            const { ctx, conn, sendToRenderer } = makeCtx();
+            const contents = [{ chatId: 'c', role: 'user', content: { type: 'text', text: 'old', contentId: 'u1' } }];
+            conn.sendRequest.mockResolvedValueOnce({ contents, meta });
+            await dispatch(ctx, { type: 'chat/history' as never, data: { chatId: 'c', before: 'b100', limit: 50, requestId: 'h1' } });
+            const [method, params] = conn.sendRequest.mock.calls[0];
+            expect(method?.method ?? method).toBe('chat/history');
+            expect(params).toMatchObject({ chatId: 'c', before: 'b100', limit: 50 });
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/history', { contents, meta, requestId: 'h1' });
+
+            conn.sendRequest.mockResolvedValueOnce({ error: { code: 'cursor_expired', message: 'Stale' } });
+            await dispatch(ctx, { type: 'chat/history' as never, data: { chatId: 'c', before: 'gone', requestId: 'h2' } });
+            expect(sendToRenderer).toHaveBeenCalledWith('chat/history', { error: { code: 'cursor_expired', message: 'Stale' }, requestId: 'h2' });
+        });
+    });
+
     describe('fire-and-forget notifications', () => {
         it('chat/promptStop sends a notification with chatId only', async () => {
             const { ctx, conn } = makeCtx();
@@ -418,48 +457,6 @@ describe('router.dispatch', () => {
             const [method, params] = conn.sendNotification.mock.calls[0];
             expect(method?.method ?? method).toBe('mcp/startServer');
             expect(params).toEqual({ name: 'my-server' });
-        });
-    });
-
-    describe('editor/openFile', () => {
-        // fileURLToPath is host-platform-dependent (POSIX-style file:///home/x
-        // URIs throw on Windows, which needs a drive letter), so build the
-        // fixtures from host-absolute paths instead of hardcoded URIs.
-        const rootA = path.resolve('/home/user/a');
-        const rootB = path.resolve('/home/user/b');
-
-        it('passes workspace-root paths (not URIs) to editorActions.openFile', async () => {
-            const { ctx } = makeCtx({
-                workspaceFolders: [
-                    { name: 'a', uri: pathToFileURL(rootA).href },
-                    { name: 'b', uri: pathToFileURL(rootB).href },
-                ],
-            });
-
-            await dispatch(ctx, {
-                type: 'editor/openFile' as never,
-                data: { path: path.join(rootA, 'main.ts') },
-            });
-
-            expect(editorActionsMock.openFile).toHaveBeenCalledOnce();
-            const [payload, roots] = editorActionsMock.openFile.mock.calls[0];
-            expect(payload).toEqual({ path: path.join(rootA, 'main.ts') });
-            expect(roots).toEqual([rootA, rootB]);
-        });
-
-        it('skips malformed URIs silently', async () => {
-            const { ctx } = makeCtx({
-                workspaceFolders: [
-                    { name: 'a', uri: 'not-a-uri' },
-                    { name: 'b', uri: pathToFileURL(rootB).href },
-                ],
-            });
-            await dispatch(ctx, {
-                type: 'editor/openFile' as never,
-                data: { path: path.join(rootB, 'x.ts') },
-            });
-            const [, roots] = editorActionsMock.openFile.mock.calls[0];
-            expect(roots).toEqual([rootB]);
         });
     });
 

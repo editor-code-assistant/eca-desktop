@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import type * as rpc from 'vscode-jsonrpc/node';
 import * as rpcTypes from './rpc';
 import type { ChatState } from './chat-state';
+import { HISTORY_PAGE_SIZE } from './constants';
 import * as editorActions from './editor-actions';
 import { showInputDialog } from './input-dialog';
 import type { IpcMessage, WorkspaceFolder, McpAddServerParams } from './protocol';
@@ -336,11 +337,25 @@ const routes: Record<string, RouteHandler> = {
         }
     },
 
+    // The newest messages only (older ones are paged with chat/history),
+    // unless the webview asks for another window.
     'chat/open': async (ctx, data) => {
         try {
+            const windowed = data.limit !== undefined || data.before !== undefined || data.after !== undefined;
             const result = await ctx.conn.sendRequest(rpcTypes.chatOpen, {
                 chatId: data.chatId,
+                ...(windowed
+                    ? {
+                        ...(typeof data.limit === 'number' ? { limit: data.limit } : {}),
+                        ...(typeof data.before === 'string' ? { before: data.before } : {}),
+                        ...(typeof data.after === 'string' ? { after: data.after } : {}),
+                    }
+                    : { limit: HISTORY_PAGE_SIZE }),
             });
+            if (result?.found && result.meta && typeof data.chatId === 'string') {
+                ctx.chatState.setHistoryMeta(data.chatId, result.meta);
+                ctx.sendToRenderer('chat/historyMeta', { chatId: data.chatId, meta: result.meta });
+            }
             ctx.sendToRenderer('chat/open', { ...result, requestId: data.requestId });
         } catch (err) {
             ctx.sendToRenderer('chat/open', {
@@ -349,6 +364,15 @@ const routes: Record<string, RouteHandler> = {
             });
         }
     },
+
+    // A page of a chat's history (older messages, as the reader scrolls up).
+    'chat/history': (ctx, data) => forwardRequest(ctx, 'chat/history', rpcTypes.chatHistory, {
+        chatId: data.chatId,
+        ...(typeof data.limit === 'number' ? { limit: data.limit } : {}),
+        ...(typeof data.before === 'string' ? { before: data.before } : {}),
+        ...(typeof data.after === 'string' ? { after: data.after } : {}),
+        requestId: data.requestId,
+    }),
 
     // ── Providers ──
 
@@ -382,22 +406,8 @@ const routes: Record<string, RouteHandler> = {
     },
 
     // ── Editor actions (desktop-only, not routed to server) ──
-
-    'editor/openFile': (ctx, data) => {
-        // Feed the active workspace roots to the openFile scope check so
-        // a compromised renderer can't use `shell.openPath` to launch
-        // arbitrary executables outside the user's project. Roots come
-        // as file:// URIs; convert each to a filesystem path.
-        const roots = ctx.workspaceFolders
-            .map((f) => {
-                // fileURLToPath (not URL.pathname) so Windows URIs like
-                // file:///C:/Users/x yield C:\Users\x instead of /C:/Users/x.
-                try { return fileURLToPath(f.uri); }
-                catch { return null; }
-            })
-            .filter((p): p is string => p !== null);
-        editorActions.openFile({ path: data.path as string }, roots);
-    },
+    // (Files the chat names — editor/openFile, readFile, statPaths,
+    // revealFile — are file-links.ts', served before any server check.)
 
     'editor/openUrl': (_ctx, data) => {
         editorActions.openUrl({ url: data.url as string });
@@ -430,15 +440,15 @@ const routes: Record<string, RouteHandler> = {
         });
     },
 
+    // Always answered: a refused image (too big, couldn't be written) is
+    // told to the chat at once, instead of it waiting for its timeout.
     'editor/saveClipboardImage': (ctx, data) => {
         const result = editorActions.saveClipboardImage({
             base64Data: data.base64Data as string,
             mimeType: data.mimeType as string,
             requestId: data.requestId as string,
         });
-        if (result) {
-            ctx.sendToRenderer('editor/saveClipboardImage', result);
-        }
+        ctx.sendToRenderer('editor/saveClipboardImage', result);
     },
 
     'editor/toggleSidebar': (ctx) => {

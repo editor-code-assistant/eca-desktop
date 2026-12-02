@@ -334,3 +334,29 @@ describe('saveImage', () => {
         error.mockRestore();
     });
 });
+
+describe('saveClipboardImage', () => {
+    afterEach(() => {
+        vi.resetModules();
+    });
+
+    it('saves a pasted image to a temp file and answers with its path', async () => {
+        const { saveClipboardImage } = await import('../editor-actions');
+        const result = saveClipboardImage({ base64Data: Buffer.from('png bytes').toString('base64'), mimeType: 'image/png', requestId: 'r1' });
+        expect(result.requestId).toBe('r1');
+        expect(result.error).toBeUndefined();
+        expect(fs.readFileSync(result.path!, 'utf8')).toBe('png bytes');
+        fs.rmSync(result.path!, { force: true });
+    });
+
+    it('answers why when an image is too big, without writing it', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { saveClipboardImage, MAX_CLIPBOARD_IMAGE_BYTES } = await import('../editor-actions');
+        const big = 'A'.repeat(Math.ceil((MAX_CLIPBOARD_IMAGE_BYTES + 1024) / 3) * 4);
+        const result = saveClipboardImage({ base64Data: big, mimeType: 'image/png', requestId: 'r2' });
+        expect(result).toEqual({ requestId: 'r2', error: 'too-large', size: expect.any(Number), max: MAX_CLIPBOARD_IMAGE_BYTES });
+        expect(result.size).toBeGreaterThan(MAX_CLIPBOARD_IMAGE_BYTES);
+        expect(result.path).toBeUndefined();
+        warn.mockRestore();
+    });
+});

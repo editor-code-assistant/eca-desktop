@@ -76,7 +76,9 @@ export interface ProviderSummary {
 export type WorkspaceEvent =
     | { type: 'auto-slept'; workspaceId: string; name: string; reason: 'idle' | 'limit' }
     /** A folder given to `addWorkspace` (dropped, recent…) can't be opened. */
-    | { type: 'add-failed'; path: string; reason: 'not-found' | 'not-a-folder' };
+    | { type: 'add-failed'; path: string; reason: 'not-found' | 'not-a-folder' }
+    /** Its server is starting and got more requests than it holds: some were dropped. */
+    | { type: 'queue-full'; workspaceId: string; name: string; dropped?: string };
 
 export interface ShellPreferences {
     /** `dark` | `light` | `system` | `custom:<id>` (a user theme). */
@@ -96,6 +98,11 @@ export interface ShellPreferences {
     deleteMode?: 'undo' | 'confirm';
     /** What Enter does while ECA works (the chat reads it). */
     enterWhileWorking?: 'steer' | 'queue';
+    /** How files named in the chat open (the chat reads it). */
+    openFilesWith?: 'system' | 'vscode' | 'cursor' | 'zed' | 'custom';
+    openFilesCommand?: string;
+    /** Animations: follow reduced motion, or force it. */
+    motion?: 'system' | 'reduce' | 'full';
     workspaceSort?: 'manual' | 'name' | 'recent';
     hideSleepingWorkspaces?: boolean;
     startupRestore?: 'restore' | 'restore-new' | 'empty';

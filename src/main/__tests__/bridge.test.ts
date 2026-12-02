@@ -647,6 +647,32 @@ describe('bridge', () => {
             expect(dispatchMock).not.toHaveBeenCalled();
         });
 
+        it('tells the user once when the queue is full, instead of dropping messages silently', async () => {
+            const { session, mainWindow, handler } = setupStartingSession();
+            const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const toldFull = () => mainWindow.webContents.send.mock.calls
+                .filter(([channel, payload]) => channel === 'workspace-event' && (payload as { type?: string }).type === 'queue-full');
+
+            for (let i = 0; i < 53; i++) {
+                await handler({ sender: { id: 1 } }, { type: 'jobs/list', data: { requestId: `r-${i}` } });
+            }
+            expect(toldFull()).toHaveLength(1);
+            expect(toldFull()[0][1]).toMatchObject({ type: 'queue-full', workspaceId: 's-1', name: 'demo' });
+
+            // Replayed once it runs: a later overflow is told again.
+            session.ecaServer.status = 'Running';
+            session.ecaServer.onStatusChanged('Running');
+            await vi.waitFor(() => expect(dispatchMock).toHaveBeenCalledTimes(50));
+            session.ecaServer.status = 'Starting';
+            for (let i = 0; i < 51; i++) {
+                await handler({ sender: { id: 1 } }, { type: 'jobs/list', data: { requestId: `again-${i}` } });
+            }
+            expect(toldFull()).toHaveLength(2);
+            log.mockRestore();
+            warn.mockRestore();
+        });
+
         it('drops the queue when the session is removed', async () => {
             const { session, sessionManager, handler } = setupStartingSession();
             const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -878,6 +904,66 @@ describe('bridge', () => {
                 if (type === 'chat/batchContentReceived') replayed.push(...(data as typeof replayed));
             }, []);
             expect(replayed.map((e) => e.content).filter((c) => c.type !== 'toolCallRun')).toEqual(expected);
+        });
+    });
+
+    describe('long chats (incrementalUpdates)', () => {
+        const meta = { total: 1200, returned: 50, beforeCursor: 'b1', afterCursor: null, compactionCursor: null };
+
+        it('opens a cold chat with its newest messages and tells the webview where they sit', async () => {
+            const { session, mainWindow, bridge } = setupWorkspace('Running');
+            const conn = makeFakeConnection();
+            conn.sendRequest.mockImplementation((async (type: { method: string }) =>
+                type.method === 'chat/list'
+                    ? { chats: [{ id: 'c1', title: 'Long one', status: 'idle', messageCount: 1200 }] }
+                    : { found: true, chatId: 'c1', meta }) as never);
+            session.ecaServer.connection = conn;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await bridge.loadSessionChats(session as any);
+
+            ipcHandlers.get('chat-select')!({ sender: { id: 1 } }, 'c1');
+
+            await vi.waitFor(() => expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/historyMeta', data: { chatId: 'c1', meta } }));
+            const open = conn.sendRequest.mock.calls.find((c) => ((c as unknown[])[0] as { method: string }).method === 'chat/open') as unknown[];
+            expect(open[1]).toEqual({ chatId: 'c1', limit: 50 });
+            expect(session.chatState.getHistoryMeta('c1')).toEqual(meta);
+        });
+
+        it('a chat the server made (a fork) keeps where its newest messages sit, for a reload too', () => {
+            const { session, mainWindow, bridge } = setupWorkspace('Running');
+            const conn = session.ecaServer.connection!;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            conn.notify('chat/opened', { chatId: 'fork-1', title: 'Long one (fork)', history: meta });
+
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/opened', data: { chatId: 'fork-1', title: 'Long one (fork)', history: meta } });
+            expect(session.chatState.getHistoryMeta('fork-1')).toEqual(meta);
+            const sent: Array<[string, unknown]> = [];
+            session.chatState.replayChats((type, data) => sent.push([type, data]));
+            expect(sent).toContainEqual(['chat/historyMeta', { chatId: 'fork-1', meta }]);
+        });
+
+        it('a rollback truncates the transcript in place, in the webview and the reload cache', () => {
+            const { session, mainWindow, bridge } = setupWorkspace('Running');
+            const conn = session.ecaServer.connection!;
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            bridge.registerServerNotifications(session as any);
+            const say = (role: string, text: string, contentId?: string) => conn.notify('chat/contentReceived', {
+                chatId: 'c1', role, content: { type: 'text', text, ...(contentId ? { contentId } : {}) },
+            });
+            say('user', 'one', 'u1');
+            say('assistant', 'answer one');
+            say('user', 'two', 'u2');
+            say('assistant', 'answer two');
+
+            conn.notify('chat/truncated', { chatId: 'c1', contentId: 'u2' });
+
+            expect(serverMessagesOf(mainWindow)).toContainEqual({ type: 'chat/truncated', data: { chatId: 'c1', contentId: 'u2' } });
+            const replayed: Array<{ content: { text?: string } }> = [];
+            session.chatState.replayChats((type, data) => {
+                if (type === 'chat/batchContentReceived') replayed.push(...(data as typeof replayed));
+            });
+            expect(replayed.map((e) => e.content.text)).toEqual(['one', 'answer one']);
         });
     });
 

@@ -354,7 +354,7 @@ async function main(): Promise<void> {
   const sessionStore = new SessionStore();
   const chatMeta = new ChatMetaStore();
   const chatCache = new ChatCache();
-  const bridge = createBridge(mainWindow, sessionManager, { chatMeta, chatCache });
+  const bridge = createBridge(mainWindow, sessionManager, { chatMeta, chatCache, preferences: () => preferencesStore.get() });
   const workspaces = new WorkspaceController({
     mainWindow,
     sessionManager,

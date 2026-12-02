@@ -153,6 +153,15 @@ export const HTTP_RETRY_BACKOFF_FACTOR = 2;
 export const CONTENT_BATCH_MS = 33;
 export const CONTENT_BATCH_MAX_EVENTS = 200;
 
+// ── Long chats ──
+
+// Messages of a chat streamed when it is opened (`chat/open` `limit`)
+// and when the server makes one (a fork, a side question; the
+// `incrementalUpdates` capability): older ones are paged in as the
+// reader scrolls up (`chat/history`), instead of the whole history
+// crossing the wire, the IPC and the renderer at once.
+export const HISTORY_PAGE_SIZE = 50;
+
 // ── Server lifecycle ──
 
 // Hard deadline for the `initialize` JSON-RPC round-trip. If the spawned
