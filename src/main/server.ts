@@ -1,5 +1,5 @@
 import type { ChildProcess} from 'child_process';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import * as crypto from 'crypto';
 import extractZip from 'extract-zip';
 import { https } from 'follow-redirects';
@@ -355,6 +355,66 @@ export function killServerProcess(proc: ChildProcess, signal: NodeJS.Signals): v
 // the same version await one shared install.
 let inflightDownload: { version: string; promise: Promise<void> } | null = null;
 
+// Managed binaries this app's own servers run, or are about to run: from
+// the moment start() gets the path out of ensureServer() — the shell-env
+// and flatpak-spawn probes still await before the spawn, a window in
+// which no process list shows it — until that process has exited.
+// Pruning and invalidation never delete what is claimed here.
+const claimedBinaries = new Set<{ path: string }>();
+
+/** Bound on listing processes, so pruning never hangs on a wedged `ps`. */
+const PROCESS_LIST_TIMEOUT_MS = 5_000;
+
+/** Release tags become directory names: anything else is refused. */
+const SAFE_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
+
+function execFileText(file: string, args: string[]): Promise<string> {
+    return new Promise((resolve, reject) => {
+        execFile(file, args, {
+            timeout: PROCESS_LIST_TIMEOUT_MS,
+            maxBuffer: 32 * 1024 * 1024,
+            windowsHide: true,
+        }, (err, stdout) => {
+            if (err) reject(err);
+            else resolve(String(stdout));
+        });
+    });
+}
+
+/** `p` as written and as its real path (e.g. macOS /tmp → /private/tmp). */
+function pathVariants(p: string): string[] {
+    const variants = [p];
+    try {
+        const real = fs.realpathSync(p);
+        if (real !== p) variants.push(real);
+    } catch { /* missing: as written only */ }
+    return variants;
+}
+
+/**
+ * True when a command line or claimed binary runs something inside
+ * `dir`: matched as the directory path with a trailing separator, so
+ * `versions/1.2` never matches `versions/1.2.3/eca`. Matching more than
+ * needed only keeps a directory longer.
+ */
+function usesDir(commands: string[], claimed: string[], dir: string): boolean {
+    const prefixes = pathVariants(dir).map((d) => d.endsWith(path.sep) ? d : d + path.sep);
+    return commands.some((c) => prefixes.some((p) => c.includes(p)))
+        || claimed.some((c) => prefixes.some((p) => c.startsWith(p)));
+}
+
+/**
+ * True when a command line or claimed binary runs the file `file`:
+ * followed by whitespace or the end of the command line, so that
+ * `<data dir>/eca` never matches `<data dir>/eca-version` nor a binary
+ * under `<data dir>/eca-something/`.
+ */
+function runsFile(commands: string[], claimed: string[], file: string): boolean {
+    const names = pathVariants(file);
+    return commands.some((c) => names.some((n) => c.endsWith(n) || c.includes(`${n} `) || c.includes(`${n}\t`)))
+        || claimed.some((c) => names.includes(c));
+}
+
 export class EcaServer {
     private _proc: ChildProcess | null = null;
     private _connection: rpc.MessageConnection | null = null;
@@ -624,10 +684,64 @@ export class EcaServer {
         return artifact;
     }
 
-    /** Path to the binary managed by auto-download (under ~/.eca-desktop/). */
+    private getBinaryName(): string {
+        return os.platform() === 'win32' ? 'eca.exe' : 'eca';
+    }
+
+    /**
+     * Where the managed binary lived before each version got its own
+     * directory (`~/.eca-desktop/eca`). Servers started by older app
+     * versions may still run it, so it is only ever deleted by pruning,
+     * once the current version is installed and nothing runs it.
+     */
+    getLegacyBinaryPath(): string {
+        return path.join(getDataDir(), this.getBinaryName());
+    }
+
+    /** Directory with one subdirectory per installed server version. */
+    getVersionsDir(): string {
+        return path.join(getDataDir(), 'versions');
+    }
+
+    /**
+     * Where the managed binary of `version` is installed:
+     * `~/.eca-desktop/versions/<version>/eca[.exe]`. Each version has its
+     * own directory so that installing another one never moves, replaces
+     * or deletes a binary a running server executes — on macOS a process
+     * whose executable got unlinked can no longer be resolved by path
+     * (proc_pidpath fails), and tccd then denies it file access (see
+     * editor-code-assistant/eca-emacs#355).
+     */
+    getVersionBinaryPath(version: string): string {
+        if (!SAFE_VERSION_RE.test(version) || version === '.' || version === '..') {
+            throw new Error(`Refusing unexpected ECA server version name: ${JSON.stringify(version)}`);
+        }
+        return path.join(this.getVersionsDir(), version, this.getBinaryName());
+    }
+
+    /**
+     * The installed managed binary, or null: that of the version in the
+     * `eca-version` marker, else the legacy single binary (installs made
+     * before versioned directories, kept running until an update lands).
+     */
+    getInstalledBinaryPath(): string | null {
+        const current = this.readVersionFile();
+        if (current) {
+            try {
+                const binary = this.getVersionBinaryPath(current);
+                if (fs.existsSync(binary)) return binary;
+            } catch { /* garbage marker: no versioned install */ }
+        }
+        const legacy = this.getLegacyBinaryPath();
+        return fs.existsSync(legacy) ? legacy : null;
+    }
+
+    /**
+     * Path to the binary managed by auto-download (under ~/.eca-desktop/):
+     * the installed one, else the legacy location.
+     */
     getManagedBinaryPath(): string {
-        const binaryName = os.platform() === 'win32' ? 'eca.exe' : 'eca';
-        return path.join(getDataDir(), binaryName);
+        return this.getInstalledBinaryPath() ?? this.getLegacyBinaryPath();
     }
 
     /** Custom server binary path from user preferences, if configured. */
@@ -729,14 +843,40 @@ export class EcaServer {
     }
 
     /**
-     * Drop the managed binary and its version marker so the next start
-     * re-downloads a fresh copy. Used when the cached binary proves
-     * unusable at runtime (e.g. SIGKILLed by macOS for a broken code
-     * signature) — retrying it would fail identically forever.
+     * Drop the version marker so the next start re-downloads a fresh
+     * copy, and the managed binary `binary` that just failed when no
+     * process runs it. Used when the cached binary proves unusable at
+     * runtime (e.g. SIGKILLed by macOS for a broken code signature) —
+     * retrying it would fail identically forever.
+     *
+     * Other sessions may still run that same binary: deleting it from
+     * under them is what this whole versioned layout avoids (see
+     * getVersionBinaryPath), so it is kept while in use. Installs never
+     * replace an existing version directory, so deleting the unused
+     * broken one is what lets the re-download install a fresh copy; a
+     * kept in-use one gets reused as is.
      */
-    private invalidateManagedBinary(): void {
+    async invalidateManagedBinary(binary: string): Promise<void> {
         try { fs.rmSync(path.join(getDataDir(), 'eca-version'), { force: true }); } catch { /* best-effort */ }
-        try { fs.rmSync(this.getManagedBinaryPath(), { force: true }); } catch { /* best-effort */ }
+        const legacy = this.getLegacyBinaryPath();
+        const versionDir = path.dirname(binary);
+        const isLegacy = binary === legacy;
+        if (!isLegacy && path.dirname(versionDir) !== this.getVersionsDir()) return;
+        const commands = await this.listRunningCommands();
+        if (commands === null) {
+            this.onLog(`Cannot tell whether ${binary} still runs; keeping it.`);
+            return;
+        }
+        const claimed = [...claimedBinaries].map((c) => c.path);
+        if (isLegacy ? runsFile(commands, claimed, legacy) : usesDir(commands, claimed, versionDir)) {
+            this.onLog(`Keeping ${binary}: another ECA server still runs it.`);
+            return;
+        }
+        // Windows refuses to delete a running exe: errors mean in use.
+        try {
+            if (isLegacy) fs.rmSync(legacy, { force: true });
+            else fs.rmSync(versionDir, { recursive: true, force: true });
+        } catch { /* best-effort */ }
     }
 
     writeVersionFile(version: string): void {
@@ -766,30 +906,131 @@ export class EcaServer {
     }
 
     /**
-     * Swap the staged binary into place. POSIX rename-over is atomic and
-     * effectively always succeeds. Windows refuses to rename over — or
-     * unlink — the image of a running process, but it does allow renaming
-     * it aside, so fall back to parking the old exe as `<name>.old-<ts>`
-     * and retrying; parked leftovers are removed on later installs once
-     * their process has exited.
+     * Put the staged binary at its versioned path `targetBinary` without
+     * ever replacing an existing file: a server may run it, and replacing
+     * (even by an atomic rename-over, which leaves running processes on
+     * an unlinked inode) is exactly what breaks them on macOS — see
+     * getVersionBinaryPath. `link(2)` is atomic and fails with EEXIST
+     * when the target exists; file systems without hard links (EPERM,
+     * ENOTSUP, EXDEV...) fall back to a rename once the target is known
+     * not to exist. Nothing ever sees a partial binary at the target:
+     * the staged one is complete and on the same file system.
+     *
+     * Returns false when the target existed already (e.g. installed by a
+     * concurrent download, or kept by invalidateManagedBinary because a
+     * server runs it): it is kept and the staged copy is left to the
+     * stage-dir cleanup. Either way the version counts as installed.
      */
-    installBinary(stagedBinary: string, managedBinary: string): void {
-        this.cleanupParkedBinaries(managedBinary);
+    installVersionBinary(stagedBinary: string, targetBinary: string): boolean {
+        fs.mkdirSync(path.dirname(targetBinary), { recursive: true });
         try {
-            fs.renameSync(stagedBinary, managedBinary);
-        } catch {
-            try {
-                fs.renameSync(managedBinary, `${managedBinary}.old-${Date.now()}`);
-            } catch {
-                // Rename-aside failed (e.g. no previous binary); last-resort
-                // unlink, then let the retry surface any real error.
-                try { fs.unlinkSync(managedBinary); } catch { /* noop */ }
+            fs.linkSync(stagedBinary, targetBinary);
+            return true;
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code === 'EEXIST' || fs.existsSync(targetBinary)) return false;
+            if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes(code ?? '')) throw err;
+        }
+        fs.renameSync(stagedBinary, targetBinary);
+        return true;
+    }
+
+    /**
+     * Command lines of the running processes, or null when they can't
+     * be known — callers then delete nothing that might run.
+     *
+     * - POSIX: `ps -A -ww -o args=` (full, untruncated command lines).
+     * - Windows: no listing, an empty list: Windows refuses to delete a
+     *   running exe, so callers just try and ignore the errors.
+     * - Flatpak: the sandbox has its own pid namespace, and servers run
+     *   on the host through flatpak-spawn, so an in-sandbox `ps` would
+     *   miss host processes — e.g. those of an eca-desktop installed
+     *   outside the sandbox sharing ~/.eca-desktop. List them with the
+     *   host's `ps` through flatpak-spawn instead (the host sees every
+     *   process, sandboxed ones included, and --filesystem=home keeps
+     *   paths identical on both sides); without the portal, null.
+     */
+    async listRunningCommands(): Promise<string[] | null> {
+        if (os.platform() === 'win32') return [];
+        const psArgs = ['-A', '-ww', '-o', 'args='];
+        try {
+            let output: string;
+            if (isFlatpak()) {
+                if (!(await hostSpawnAvailable(this.onLog))) return null;
+                output = await execFileText(FLATPAK_SPAWN, ['--host', 'ps', ...psArgs]);
+            } else {
+                output = await execFileText('ps', psArgs);
             }
-            fs.renameSync(stagedBinary, managedBinary);
+            return output.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.onLog(`Could not list running processes (${message}).`);
+            return null;
         }
     }
 
-    /** Remove `.old-*` binaries parked by installBinary (best-effort: still-running exes stay). */
+    /**
+     * Delete the installed versions no process runs anymore: the
+     * `versions/<v>/` directories older than the current version (never
+     * newer ones — a concurrent download may be installing them — and
+     * nothing at all while the current version's binary is missing), and
+     * the legacy single binary once the current version has its own
+     * directory. A version directory counts as in use when a command line
+     * contains its path, and when one of this app's own servers runs or
+     * is about to run it (claimedBinaries). When processes can't be
+     * listed, nothing is deleted. Also removes the `eca.exe.old-*`
+     * binaries Windows installs used to park aside.
+     */
+    async pruneOldVersions(): Promise<void> {
+        const legacy = this.getLegacyBinaryPath();
+        this.cleanupParkedBinaries(legacy);
+
+        const current = this.readVersionFile();
+        if (!current) return;
+        let currentBinary: string;
+        try { currentBinary = this.getVersionBinaryPath(current); } catch { return; }
+        if (!fs.existsSync(currentBinary)) return;
+
+        const versionsDir = this.getVersionsDir();
+        let oldDirs: string[] = [];
+        try {
+            oldDirs = fs.readdirSync(versionsDir, { withFileTypes: true })
+                .filter((e) => e.isDirectory() && /^v?\d/.test(e.name)
+                    && compareVersions(e.name, current) < 0)
+                .map((e) => path.join(versionsDir, e.name));
+        } catch { /* no versions dir */ }
+        const legacyExists = fs.existsSync(legacy);
+        // Listing processes isn't free: only when there's something to delete.
+        if (oldDirs.length === 0 && !legacyExists) return;
+
+        const commands = await this.listRunningCommands();
+        if (commands === null) {
+            this.onLog('Not pruning old ECA server versions: cannot tell which ones still run.');
+            return;
+        }
+        const claimed = [...claimedBinaries].map((c) => c.path);
+        for (const dir of oldDirs) {
+            if (usesDir(commands, claimed, dir)) continue;
+            // Windows refuses to delete a running exe: errors mean in use.
+            try {
+                fs.rmSync(dir, { recursive: true, force: true });
+                this.onLog(`Removed unused ECA server ${path.basename(dir)}.`);
+            } catch { /* still running */ }
+        }
+        if (legacyExists && !runsFile(commands, claimed, legacy)) {
+            try { fs.rmSync(legacy, { force: true }); } catch { /* still running */ }
+        }
+    }
+
+    /** pruneOldVersions in the background: never fails nor delays a start. */
+    private schedulePrune(): void {
+        this.pruneOldVersions().catch((err: unknown) => {
+            const message = err instanceof Error ? err.message : String(err);
+            this.onLog(`Failed to prune old ECA server versions: ${message}`);
+        });
+    }
+
+    /** Remove `.old-*` binaries parked by older Windows installs (best-effort: still-running exes stay). */
     private cleanupParkedBinaries(managedBinary: string): void {
         const dir = path.dirname(managedBinary);
         const prefix = `${path.basename(managedBinary)}.old-`;
@@ -818,18 +1059,26 @@ export class EcaServer {
      * Download + verify + install the server binary.
      *
      * Everything is staged in a temp directory on the same filesystem and
-     * the final install is a single `rename(2)`. The previous
-     * implementation extracted the zip directly over the live managed
-     * binary; any session still executing that file could crash — macOS
-     * in particular SIGKILLs a running process whose backing executable
-     * is rewritten (code-signature invalidation), which surfaced as
-     * "exited with code null" whenever a new session pulled an update
-     * while other sessions were running. A rename only swaps the
-     * directory entry, so running processes keep their old inode and are
-     * untouched.
+     * the final install is a single `link(2)` into the version's own
+     * directory (see installVersionBinary). An earlier implementation
+     * extracted the zip directly over the live managed binary; any
+     * session still executing that file could crash — macOS in
+     * particular SIGKILLs a running process whose backing executable is
+     * rewritten (code-signature invalidation), which surfaced as "exited
+     * with code null" whenever a new session pulled an update while other
+     * sessions were running. The next one renamed the new binary over
+     * the old: running processes kept their inode and signature, but now
+     * ran an unlinked file — `/proc/<pid>/exe` reads "(deleted)", and on
+     * macOS tccd can't resolve their path anymore and denies them file
+     * access (eca-emacs#355). So nothing a server may run is ever
+     * replaced: each version gets its own directory, the `eca-version`
+     * marker points at the current one, and old versions are pruned once
+     * no process runs them.
      */
     private async performDownload(version: string): Promise<void> {
         const artifactName = this.getArtifactName();
+        // Validates the version name before anything gets downloaded.
+        const targetBinary = this.getVersionBinaryPath(version);
         const downloadUrl = `${GITHUB_RELEASES_DOWNLOAD}/${version}/${artifactName}`;
         const dataDir = getDataDir();
         const stageDir = fs.mkdtempSync(path.join(dataDir, '.eca-download-'));
@@ -890,10 +1139,14 @@ export class EcaServer {
                 fs.chmodSync(stagedBinary, 0o775);
             }
 
-            this.installBinary(stagedBinary, this.getManagedBinaryPath());
+            if (!this.installVersionBinary(stagedBinary, targetBinary)) {
+                this.onLog(`ECA server ${version} was installed already at ${targetBinary}; keeping it.`);
+            }
 
+            // Only now, with the binary in place, point at the new version.
             this.writeVersionFile(version);
             this.onLog(`ECA server ${version} installed successfully`);
+            this.schedulePrune();
         } finally {
             this._download = null;
             // Removes the zip, extraction leftovers, and (on failure) any
@@ -914,8 +1167,16 @@ export class EcaServer {
             return customPath;
         }
 
-        const binaryPath = this.getManagedBinaryPath();
-        const binaryExists = fs.existsSync(binaryPath);
+        // A session starting is when older versions may have become
+        // unused (e.g. their sessions closed since the last update).
+        // Fire-and-forget: listing processes must never delay the start.
+        this.schedulePrune();
+
+        // The installed binary: that of the current version, or the
+        // legacy single binary while no versioned install exists — kept
+        // as is when up to date rather than re-downloading the same
+        // version just to move it.
+        const installedPath = this.getInstalledBinaryPath();
 
         // Use the "safe" fetch so a transient network failure falls back
         // to the cached binary instead of blocking launch. We still want
@@ -925,20 +1186,35 @@ export class EcaServer {
         const latestVersion = await this.getLatestVersionSafe();
         const currentVersion = this.readVersionFile();
 
-        if (binaryExists && latestVersion && currentVersion === latestVersion) {
+        if (installedPath && latestVersion && currentVersion === latestVersion) {
             this.onLog(`ECA server is up to date (${currentVersion})`);
-            return binaryPath;
+            return installedPath;
         }
 
         if (latestVersion) {
             this.onLog(`Updating ECA server: ${currentVersion || 'none'} -> ${latestVersion}`);
             this.setPhase(`Downloading ECA server ${latestVersion}`, 'download');
-            await this.downloadServer(latestVersion);
-            return binaryPath;
+            try {
+                await this.downloadServer(latestVersion);
+                return this.getVersionBinaryPath(latestVersion);
+            } catch (err) {
+                // A GitHub outage, or a release whose assets aren't
+                // uploaded yet, must not keep an installed binary from
+                // starting. Re-resolved: a concurrent install may have
+                // changed the current version meanwhile.
+                const fallback = this.getInstalledBinaryPath();
+                if (!fallback) throw err;
+                const message = err instanceof Error ? err.message : String(err);
+                this.onLog(
+                    `Failed to update ECA server to ${latestVersion} (${message}); `
+                    + `using the installed binary ${fallback}`,
+                );
+                return fallback;
+            }
         }
 
         // latestVersion is '' at this point — network error path.
-        if (!binaryExists) {
+        if (!installedPath) {
             throw new Error(
                 'Cannot download ECA server: unable to reach GitHub releases. '
                 + 'Check your network connection, or set a custom server binary path '
@@ -946,7 +1222,7 @@ export class EcaServer {
             );
         }
         this.onLog('Could not check for updates, using existing binary');
-        return binaryPath;
+        return installedPath;
     }
 
     /**
@@ -1029,9 +1305,18 @@ export class EcaServer {
         // currently point at, which may already belong to a newer attempt.
         let proc: ChildProcess | null = null;
         let connection: rpc.MessageConnection | null = null;
+        // This attempt's claim on its binary (see claimedBinaries): held
+        // from ensureServer() until the process exits, or until the
+        // attempt ends without spawning one.
+        let claim: { path: string } | null = null;
+        const releaseClaim = (): void => {
+            if (claim) claimedBinaries.delete(claim);
+        };
 
         try {
             const serverPath = await this.ensureServer();
+            claim = { path: serverPath };
+            claimedBinaries.add(claim);
             checkpoint();
             this.setPhase('Starting ECA server', 'spawn');
 
@@ -1099,6 +1384,9 @@ export class EcaServer {
                 });
             proc = child;
             this._proc = child;
+            // 'close' may not follow an 'error' (failed spawn): release on both.
+            child.once('close', releaseClaim);
+            child.once('error', releaseClaim);
 
             child.stderr?.on('data', (data: Buffer) => {
                 const text = data.toString();
@@ -1347,13 +1635,20 @@ export class EcaServer {
             if (process.platform === 'darwin'
                 && !this.getCustomBinaryPath()
                 && proc
+                && claim
                 && (proc.signalCode === 'SIGKILL' || proc.exitCode === 137)) {
                 this.onLog(
                     'ECA server was SIGKILLed during startup, likely failing macOS '
                     + 'code-signature validation; invalidating the cached binary so '
                     + 'the next attempt downloads a fresh one.',
                 );
-                this.invalidateManagedBinary();
+                // The process is dead: its own claim must not keep the binary.
+                releaseClaim();
+                const binary = claim.path;
+                this.invalidateManagedBinary(binary).catch((invalidateErr: unknown) => {
+                    const m = invalidateErr instanceof Error ? invalidateErr.message : String(invalidateErr);
+                    this.onLog(`Failed to invalidate ${binary}: ${m}`);
+                });
             }
 
             this.recordFailure(message);
@@ -1361,6 +1656,10 @@ export class EcaServer {
             this.scheduleAutoRestart();
 
             throw err;
+        } finally {
+            // No process was spawned (early return, or failure before the
+            // spawn): nothing will run the claimed binary.
+            if (!proc) releaseClaim();
         }
     }
 

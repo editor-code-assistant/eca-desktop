@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
+import { Readable } from 'stream';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -23,34 +24,46 @@ vi.mock('os', async (importOriginal) => {
     };
 });
 
-// Mock `fs` with a passthrough renameSync that individual tests can
-// override (vi.spyOn can't patch the non-configurable ESM namespace).
+// Mock `fs` with passthrough renameSync / linkSync that individual tests
+// can override (vi.spyOn can't patch the non-configurable ESM namespace).
 type RenameSyncFn = (oldPath: fs.PathLike, newPath: fs.PathLike) => void;
 const fsMock = vi.hoisted(() => ({
     renameSync: undefined as RenameSyncFn | undefined,
-    actualRenameSync: undefined as RenameSyncFn | undefined,
+    linkSync: undefined as RenameSyncFn | undefined,
 }));
 vi.mock('fs', async (importOriginal) => {
     const actual = await importOriginal<typeof fs>();
-    fsMock.actualRenameSync = actual.renameSync;
     const renameSync: RenameSyncFn = (oldPath, newPath) =>
         (fsMock.renameSync ?? actual.renameSync)(oldPath, newPath);
+    const linkSync: RenameSyncFn = (existingPath, newPath) =>
+        (fsMock.linkSync ?? actual.linkSync)(existingPath, newPath);
     return {
         ...actual,
         renameSync,
-        default: { ...actual, renameSync },
+        linkSync,
+        default: { ...actual, renameSync, linkSync },
     };
 });
 
 // Mock `child_process` so killServerProcess tests can observe taskkill
-// spawns. start()/stop() lifecycle tests are skipped (see EOF notes), so
-// nothing else in this file spawns.
+// spawns, and the pruning tests can fake the `ps` process listing.
+// start()/stop() lifecycle tests are skipped (see EOF notes), so nothing
+// else in this file spawns.
+type ExecFileCb = (err: Error | null, stdout: string, stderr: string) => void;
 const spawnMock = vi.hoisted(() => vi.fn());
+const execFileMock = vi.hoisted(() => vi.fn());
 vi.mock('child_process', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
     const spawn = (...args: unknown[]) => spawnMock(...args);
-    return { ...actual, spawn, default: { ...actual, spawn } };
+    const execFile = (...args: unknown[]) => execFileMock(...args);
+    return { ...actual, spawn, execFile, default: { ...actual, spawn, execFile } };
 });
+
+// Mock extract-zip: the download tests "extract" a fake binary.
+const extractZipMock = vi.hoisted(() => vi.fn());
+vi.mock('extract-zip', () => ({
+    default: (zip: string, opts: { dir: string }) => extractZipMock(zip, opts),
+}));
 
 // Mock follow-redirects. Each test configures the next https.get call
 // via the mockHttpsGet.mockImplementationOnce shim below.
@@ -473,68 +486,350 @@ describe('EcaServer', () => {
         });
     });
 
-    describe('installBinary', () => {
-        let dir: string;
-        let staged: string;
-        let managed: string;
+    describe('versioned managed binaries', () => {
+        let dataDir: string;
+        let prevDataDir: string | undefined;
+        let logs: string[];
 
         beforeEach(() => {
-            dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eca-install-'));
-            staged = path.join(dir, 'staged', 'eca');
-            fs.mkdirSync(path.dirname(staged));
-            managed = path.join(dir, 'eca');
+            prevDataDir = process.env.ECA_DESKTOP_DATA_DIR;
+            dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eca-data-'));
+            process.env.ECA_DESKTOP_DATA_DIR = dataDir;
+            logs = [];
+            execFileMock.mockReset();
+            extractZipMock.mockReset();
+            setProcessList([]);
         });
 
         afterEach(() => {
             fsMock.renameSync = undefined;
-            fs.rmSync(dir, { recursive: true, force: true });
+            fsMock.linkSync = undefined;
+            if (prevDataDir === undefined) delete process.env.ECA_DESKTOP_DATA_DIR;
+            else process.env.ECA_DESKTOP_DATA_DIR = prevDataDir;
+            fs.rmSync(dataDir, { recursive: true, force: true });
         });
 
-        /** Make the first staged→managed rename throw, as Windows does for a running exe. */
-        function refuseFirstInstallRename(code: string): void {
-            let refused = false;
-            fsMock.renameSync = (src, dest) => {
-                if (!refused && src === staged && dest === managed) {
-                    refused = true;
-                    throw Object.assign(new Error(`${code}: locked exe`), { code });
-                }
-                fsMock.actualRenameSync!(src, dest);
-            };
+        /** What the mocked `ps -A -ww -o args=` prints. */
+        function setProcessList(commands: string[]): void {
+            execFileMock.mockImplementation((_file: string, _args: string[], _opts: unknown, cb: ExecFileCb) => {
+                cb(null, commands.map((c) => `${c}\n`).join(''), '');
+            });
         }
 
-        it('renames the staged binary over the managed path', () => {
-            fs.writeFileSync(staged, 'new');
-            fs.writeFileSync(managed, 'old');
-            new EcaServer().installBinary(staged, managed);
-            expect(fs.readFileSync(managed, 'utf8')).toBe('new');
-            expect(fs.existsSync(staged)).toBe(false);
+        function newServer(): EcaServer {
+            const s = new EcaServer();
+            s.onLog = (msg): void => { logs.push(msg); };
+            return s;
+        }
+
+        const versionDir = (v: string): string => path.join(dataDir, 'versions', v);
+        const versionBinary = (v: string): string => path.join(versionDir(v), 'eca');
+        const legacyBinary = (): string => path.join(dataDir, 'eca');
+
+        function install(v: string, content = v): void {
+            fs.mkdirSync(versionDir(v), { recursive: true });
+            fs.writeFileSync(versionBinary(v), content);
+        }
+
+        function setCurrent(v: string): void {
+            fs.writeFileSync(path.join(dataDir, 'eca-version'), v);
+        }
+
+        /** Let background pruning (fire-and-forget) settle. */
+        async function flush(): Promise<void> {
+            for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+        }
+
+        describe('installVersionBinary', () => {
+            let staged: string;
+
+            beforeEach(() => {
+                staged = path.join(dataDir, '.eca-download-test', 'eca');
+                fs.mkdirSync(path.dirname(staged), { recursive: true });
+                fs.writeFileSync(staged, 'new');
+            });
+
+            it('installs into the version directory', () => {
+                const s = newServer();
+                const target = s.getVersionBinaryPath('1.2.3');
+                expect(target).toBe(versionBinary('1.2.3'));
+                expect(s.installVersionBinary(staged, target)).toBe(true);
+                expect(fs.readFileSync(target, 'utf8')).toBe('new');
+            });
+
+            it('keeps an existing version binary instead of overwriting it', () => {
+                install('1.2.3', 'old');
+                const s = newServer();
+                expect(s.installVersionBinary(staged, versionBinary('1.2.3'))).toBe(false);
+                expect(fs.readFileSync(versionBinary('1.2.3'), 'utf8')).toBe('old');
+            });
+
+            it('falls back to a rename where hard links are unsupported', () => {
+                fsMock.linkSync = () => {
+                    throw Object.assign(new Error('EPERM: no links'), { code: 'EPERM' });
+                };
+                const s = newServer();
+                expect(s.installVersionBinary(staged, versionBinary('1.2.3'))).toBe(true);
+                expect(fs.readFileSync(versionBinary('1.2.3'), 'utf8')).toBe('new');
+                expect(fs.existsSync(staged)).toBe(false);
+            });
+
+            it('never renames over an existing binary in the fallback', () => {
+                install('1.2.3', 'old');
+                const rename = vi.fn();
+                fsMock.renameSync = rename;
+                fsMock.linkSync = () => {
+                    throw Object.assign(new Error('EPERM: no links'), { code: 'EPERM' });
+                };
+                expect(newServer().installVersionBinary(staged, versionBinary('1.2.3'))).toBe(false);
+                expect(rename).not.toHaveBeenCalled();
+                expect(fs.readFileSync(versionBinary('1.2.3'), 'utf8')).toBe('old');
+            });
+
+            it('rethrows unexpected link errors', () => {
+                fsMock.linkSync = () => {
+                    throw Object.assign(new Error('EIO: disk'), { code: 'EIO' });
+                };
+                expect(() => newServer().installVersionBinary(staged, versionBinary('1.2.3')))
+                    .toThrow(/EIO/);
+            });
+
+            it('refuses version names that are not plain directory names', () => {
+                const s = newServer();
+                expect(() => s.getVersionBinaryPath('../x')).toThrow(/unexpected/);
+                expect(() => s.getVersionBinaryPath('..')).toThrow(/unexpected/);
+            });
         });
 
-        it('parks a locked binary aside and installs (Windows rename-over refusal)', () => {
-            fs.writeFileSync(staged, 'new');
-            fs.writeFileSync(managed, 'old');
-            refuseFirstInstallRename('EPERM');
-            new EcaServer().installBinary(staged, managed);
-            expect(fs.readFileSync(managed, 'utf8')).toBe('new');
-            const parked = fs.readdirSync(dir).filter((e) => e.startsWith('eca.old-'));
-            expect(parked).toHaveLength(1);
-            expect(fs.readFileSync(path.join(dir, parked[0]), 'utf8')).toBe('old');
+        describe('downloadServer', () => {
+            beforeEach(() => {
+                // The binary download: a body stream like follow-redirects'.
+                mockHttpsGet.mockImplementation((_url: string, _opts: unknown, cb: (res: unknown) => void) => {
+                    const req = new EventEmitter();
+                    process.nextTick(() => {
+                        const res = Object.assign(Readable.from([Buffer.from('zip')]), {
+                            statusCode: 200,
+                            headers: { 'content-length': '3' },
+                        });
+                        cb(res);
+                    });
+                    return req;
+                });
+                extractZipMock.mockImplementation(async (_zip: string, opts: { dir: string }) => {
+                    fs.writeFileSync(path.join(opts.dir, 'eca'), 'downloaded');
+                });
+            });
+
+            it('installs the version in its own directory and points the marker at it', async () => {
+                install('1.0.0', 'old');
+                setCurrent('1.0.0');
+                // Another session still runs it.
+                setProcessList([`${versionBinary('1.0.0')} server`]);
+                const s = newServer();
+                vi.spyOn(s, 'getExpectedChecksum').mockResolvedValue(null);
+                await s.downloadServer('1.1.0');
+                await flush();
+                expect(fs.readFileSync(versionBinary('1.1.0'), 'utf8')).toBe('downloaded');
+                expect(s.readVersionFile()).toBe('1.1.0');
+                // The previous version is never touched by the install.
+                expect(fs.readFileSync(versionBinary('1.0.0'), 'utf8')).toBe('old');
+                // No stage dir left behind.
+                expect(fs.readdirSync(dataDir).some((e) => e.startsWith('.eca-download-'))).toBe(false);
+            });
+
+            it('keeps an installed copy of the version and still writes the marker', async () => {
+                install('1.1.0', 'running');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getExpectedChecksum').mockResolvedValue(null);
+                await s.downloadServer('1.1.0');
+                expect(fs.readFileSync(versionBinary('1.1.0'), 'utf8')).toBe('running');
+                expect(s.readVersionFile()).toBe('1.1.0');
+                expect(logs.some((m) => /installed already/.test(m))).toBe(true);
+            });
+
+            it('prunes unused older versions after installing', async () => {
+                install('1.0.0');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getExpectedChecksum').mockResolvedValue(null);
+                await s.downloadServer('1.1.0');
+                await flush();
+                expect(fs.existsSync(versionDir('1.0.0'))).toBe(false);
+                expect(fs.existsSync(versionBinary('1.1.0'))).toBe(true);
+            });
         });
 
-        it('falls back to unlink when rename-aside is impossible, then installs', () => {
-            fs.writeFileSync(staged, 'new');
-            // No managed binary on disk: rename-aside and unlink both ENOENT.
-            refuseFirstInstallRename('EACCES');
-            new EcaServer().installBinary(staged, managed);
-            expect(fs.readFileSync(managed, 'utf8')).toBe('new');
+        describe('ensureServer', () => {
+            it('starts the up-to-date version from its directory', async () => {
+                install('1.0.0');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getLatestVersionSafe').mockResolvedValue('1.0.0');
+                const download = vi.spyOn(s, 'downloadServer');
+                await expect(s.ensureServer()).resolves.toBe(versionBinary('1.0.0'));
+                expect(download).not.toHaveBeenCalled();
+            });
+
+            it('returns the versioned path of a freshly downloaded update', async () => {
+                install('1.0.0');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getLatestVersionSafe').mockResolvedValue('1.1.0');
+                vi.spyOn(s, 'downloadServer').mockImplementation(async (v) => {
+                    install(v);
+                    setCurrent(v);
+                });
+                await expect(s.ensureServer()).resolves.toBe(versionBinary('1.1.0'));
+            });
+
+            it('falls back to the installed binary when the update download fails', async () => {
+                install('1.0.0');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getLatestVersionSafe').mockResolvedValue('1.1.0');
+                vi.spyOn(s, 'downloadServer').mockRejectedValue(new Error('HTTP 404 downloading'));
+                await expect(s.ensureServer()).resolves.toBe(versionBinary('1.0.0'));
+                expect(logs.some((m) => /Failed to update ECA server to 1\.1\.0 \(HTTP 404/.test(m))).toBe(true);
+            });
+
+            it('still fails when the download fails and nothing is installed', async () => {
+                const s = newServer();
+                vi.spyOn(s, 'getLatestVersionSafe').mockResolvedValue('1.1.0');
+                vi.spyOn(s, 'downloadServer').mockRejectedValue(new Error('HTTP 404 downloading'));
+                await expect(s.ensureServer()).rejects.toThrow(/HTTP 404/);
+            });
+
+            it('keeps using an up-to-date legacy binary without re-downloading it', async () => {
+                fs.writeFileSync(legacyBinary(), 'legacy');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getLatestVersionSafe').mockResolvedValue('1.0.0');
+                const download = vi.spyOn(s, 'downloadServer');
+                await expect(s.ensureServer()).resolves.toBe(legacyBinary());
+                expect(download).not.toHaveBeenCalled();
+                await flush();
+                // No versioned install of the current version: kept.
+                expect(fs.existsSync(legacyBinary())).toBe(true);
+            });
+
+            it('uses the legacy binary when offline', async () => {
+                fs.writeFileSync(legacyBinary(), 'legacy');
+                setCurrent('1.0.0');
+                const s = newServer();
+                vi.spyOn(s, 'getLatestVersionSafe').mockResolvedValue('');
+                await expect(s.ensureServer()).resolves.toBe(legacyBinary());
+            });
         });
 
-        it('removes stale parked binaries from previous installs', () => {
-            fs.writeFileSync(staged, 'new');
-            fs.writeFileSync(managed, 'old');
-            fs.writeFileSync(path.join(dir, 'eca.old-1700000000000'), 'stale');
-            new EcaServer().installBinary(staged, managed);
-            expect(fs.readdirSync(dir).some((e) => e.startsWith('eca.old-'))).toBe(false);
+        describe('pruneOldVersions', () => {
+            it('deletes unused older versions, keeps in-use, current and newer ones', async () => {
+                for (const v of ['0.9.0', '1.0.0', '1.5.0', '2.0.0', '3.0.0']) install(v);
+                setCurrent('2.0.0');
+                setProcessList([
+                    'bash',
+                    `${versionBinary('1.0.0')} server`,
+                    // Same prefix, another version: doesn't keep 1.5.0.
+                    `${versionDir('1.5.0')}.1/eca server`,
+                ]);
+                await newServer().pruneOldVersions();
+                expect(fs.existsSync(versionDir('0.9.0'))).toBe(false);
+                expect(fs.existsSync(versionDir('1.0.0'))).toBe(true);
+                expect(fs.existsSync(versionDir('1.5.0'))).toBe(false);
+                expect(fs.existsSync(versionDir('2.0.0'))).toBe(true);
+                expect(fs.existsSync(versionDir('3.0.0'))).toBe(true);
+                expect(execFileMock).toHaveBeenCalledWith(
+                    'ps', ['-A', '-ww', '-o', 'args='], expect.anything(), expect.any(Function),
+                );
+            });
+
+            it('keeps everything when the current version binary is missing', async () => {
+                install('1.0.0');
+                fs.writeFileSync(legacyBinary(), 'legacy');
+                setCurrent('2.0.0');
+                await newServer().pruneOldVersions();
+                expect(fs.existsSync(versionDir('1.0.0'))).toBe(true);
+                expect(fs.existsSync(legacyBinary())).toBe(true);
+                expect(execFileMock).not.toHaveBeenCalled();
+            });
+
+            it('deletes nothing when processes cannot be listed', async () => {
+                install('1.0.0');
+                install('2.0.0');
+                setCurrent('2.0.0');
+                execFileMock.mockImplementation((_f: string, _a: string[], _o: unknown, cb: ExecFileCb) => {
+                    cb(new Error('spawn ps ENOENT'), '', '');
+                });
+                await newServer().pruneOldVersions();
+                expect(fs.existsSync(versionDir('1.0.0'))).toBe(true);
+            });
+
+            it('keeps the legacy binary while a process runs it, deletes it after', async () => {
+                fs.writeFileSync(legacyBinary(), 'legacy');
+                install('2.0.0');
+                setCurrent('2.0.0');
+                setProcessList([`flatpak-spawn --host --watch-bus ${legacyBinary()} server`]);
+                await newServer().pruneOldVersions();
+                expect(fs.existsSync(legacyBinary())).toBe(true);
+
+                setProcessList([`${legacyBinary()}-other server`]);
+                await newServer().pruneOldVersions();
+                expect(fs.existsSync(legacyBinary())).toBe(false);
+                expect(fs.existsSync(versionBinary('2.0.0'))).toBe(true);
+            });
+
+            it('removes binaries parked by older Windows installs', async () => {
+                fs.writeFileSync(path.join(dataDir, 'eca.old-1700000000000'), 'stale');
+                await newServer().pruneOldVersions();
+                expect(fs.readdirSync(dataDir).some((e) => e.startsWith('eca.old-'))).toBe(false);
+            });
+
+            it('just tries to delete on Windows, without listing processes', async () => {
+                osMock.platform.mockReturnValue('win32');
+                fs.mkdirSync(versionDir('1.0.0'), { recursive: true });
+                fs.writeFileSync(path.join(versionDir('1.0.0'), 'eca.exe'), 'old');
+                fs.mkdirSync(versionDir('2.0.0'), { recursive: true });
+                fs.writeFileSync(path.join(versionDir('2.0.0'), 'eca.exe'), 'current');
+                setCurrent('2.0.0');
+                await newServer().pruneOldVersions();
+                expect(fs.existsSync(versionDir('1.0.0'))).toBe(false);
+                expect(fs.existsSync(versionDir('2.0.0'))).toBe(true);
+                expect(execFileMock).not.toHaveBeenCalled();
+            });
+        });
+
+        describe('invalidateManagedBinary', () => {
+            it('drops the marker and the unused broken version', async () => {
+                install('1.0.0');
+                setCurrent('1.0.0');
+                const s = newServer();
+                await s.invalidateManagedBinary(versionBinary('1.0.0'));
+                expect(s.readVersionFile()).toBe('');
+                expect(fs.existsSync(versionDir('1.0.0'))).toBe(false);
+            });
+
+            it('keeps a version another process still runs', async () => {
+                install('1.0.0');
+                setCurrent('1.0.0');
+                setProcessList([`${versionBinary('1.0.0')} server`]);
+                const s = newServer();
+                await s.invalidateManagedBinary(versionBinary('1.0.0'));
+                expect(s.readVersionFile()).toBe('');
+                expect(fs.existsSync(versionBinary('1.0.0'))).toBe(true);
+            });
+
+            it('keeps the legacy binary while in use, deletes it when not', async () => {
+                fs.writeFileSync(legacyBinary(), 'legacy');
+                setCurrent('1.0.0');
+                setProcessList([`${legacyBinary()} server`]);
+                const s = newServer();
+                await s.invalidateManagedBinary(legacyBinary());
+                expect(fs.existsSync(legacyBinary())).toBe(true);
+
+                setProcessList([]);
+                await s.invalidateManagedBinary(legacyBinary());
+                expect(fs.existsSync(legacyBinary())).toBe(false);
+            });
         });
     });
 
