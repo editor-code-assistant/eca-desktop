@@ -121,6 +121,13 @@ export interface Preferences {
      *  its env. Clamped to `[1_000, 120_000]` on set. When unset,
      *  defaults to `10_000`. */
     shellEnvResolutionTimeoutMs?: number;
+    /** Whether to send the app's process ID on `initialize`: the ECA
+     *  server watches it and exits when the app does. Turn off when the
+     *  server runs inside a sandbox that hides or remaps the host's PIDs
+     *  (a custom server binary wrapping it in Docker, Podman, ...), where
+     *  the server would see an invalid PID and shut down right after
+     *  starting. When unset, defaults to `true`. */
+    sendProcessId?: boolean;
     /** What to reopen on launch. When unset, defaults to `restore`. */
     startupRestore?: StartupRestore;
     /** Minutes without activity after which a background workspace's ECA
@@ -204,7 +211,7 @@ const DEFAULT_PREFERENCES: Preferences = {
 };
 
 const BOOLEAN_PREFERENCES = [
-    'sidebarCollapsed', 'resolveShellEnv', 'hideSleepingWorkspaces', 'onboardingCompleted',
+    'sidebarCollapsed', 'resolveShellEnv', 'sendProcessId', 'hideSleepingWorkspaces', 'onboardingCompleted',
     'notifyFinished', 'notifyApproval', 'systemNotifications', 'growChatText',
 ] as const;
 

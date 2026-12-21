@@ -31,6 +31,7 @@ import {
     getDataDir,
 } from './constants';
 import type { PreferencesStore } from './preferences-store';
+import type { InitializeParams, WorkspaceFolder } from './protocol';
 import { FLATPAK_SPAWN, HOST_SPAWN_ARGS, hostSpawnAvailable, isFlatpak, sanitizeEnvForHost } from './flatpak';
 import { resolveShellEnv } from './shell-env';
 import { compareVersions } from './version';
@@ -346,6 +347,37 @@ export function killServerProcess(proc: ChildProcess, signal: NodeJS.Signals): v
         return;
     }
     proc.kill(signal);
+}
+
+/**
+ * Params of the `initialize` request. The server watches `processId` and
+ * exits once it's gone, so it doesn't outlive the app. It's left out when
+ * `sendProcessId` is false: a server in a sandbox that hides or remaps the
+ * host's PIDs (Docker, Podman) can't see it and would exit right away.
+ */
+export function buildInitializeParams(opts: {
+    workspaceFolders: WorkspaceFolder[];
+    sendProcessId: boolean;
+    initializationOptions?: Record<string, unknown>;
+}): InitializeParams {
+    return {
+        ...(opts.sendProcessId ? { processId: process.pid } : {}),
+        clientInfo: { name: CLIENT_NAME, version: CLIENT_VERSION },
+        capabilities: {
+            codeAssistant: {
+                chat: true,
+                chatCapabilities: {
+                    askQuestion: true,
+                    // Rollbacks and flags change the transcript in
+                    // place (no clear + full replay), and the chats
+                    // the server makes stream their newest page only.
+                    incrementalUpdates: { historyPageSize: HISTORY_PAGE_SIZE },
+                },
+            },
+        },
+        workspaceFolders: opts.workspaceFolders,
+        ...(opts.initializationOptions ? { initializationOptions: opts.initializationOptions } : {}),
+    };
 }
 
 // Single-flight guard for binary downloads. Every session owns its own
@@ -1481,24 +1513,11 @@ export class EcaServer {
             // Hard timeout around `initialize` — a server that writes
             // garbage to stdout (e.g. a stack trace instead of JSON-RPC)
             // used to hang this promise forever. See audit finding S8.
-            const initPromise = conn.sendRequest('initialize', {
-                processId: process.pid,
-                clientInfo: { name: CLIENT_NAME, version: CLIENT_VERSION },
-                capabilities: {
-                    codeAssistant: {
-                        chat: true,
-                        chatCapabilities: {
-                            askQuestion: true,
-                            // Rollbacks and flags change the transcript in
-                            // place (no clear + full replay), and the chats
-                            // the server makes stream their newest page only.
-                            incrementalUpdates: { historyPageSize: HISTORY_PAGE_SIZE },
-                        },
-                    },
-                },
+            const initPromise = conn.sendRequest('initialize', buildInitializeParams({
                 workspaceFolders,
-                ...(this.initializationOptions ? { initializationOptions: this.initializationOptions } : {}),
-            });
+                sendProcessId: prefs?.sendProcessId !== false,
+                initializationOptions: this.initializationOptions,
+            }));
             let initTimer: NodeJS.Timeout | undefined;
             let initResult: unknown;
             try {

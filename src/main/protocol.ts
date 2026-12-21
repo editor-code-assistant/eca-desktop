@@ -92,7 +92,9 @@ export interface WorkspaceListUpdate {
 // ── JSON-RPC Initialize ──
 
 export interface InitializeParams {
-    processId: number;
+    /** The app's PID, which the server watches to exit with it. Omitted
+     *  when the `sendProcessId` preference is off (sandboxed servers). */
+    processId?: number;
     clientInfo: { name: string; version: string };
     capabilities: {
         codeAssistant: {

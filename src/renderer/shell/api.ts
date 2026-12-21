@@ -111,6 +111,8 @@ export interface ShellPreferences {
     serverBinaryPath?: string;
     resolveShellEnv?: boolean;
     shellEnvResolutionTimeoutMs?: number;
+    /** Send the app's PID on `initialize`, so the server exits with it. Unset = on. */
+    sendProcessId?: boolean;
     /** The first-run setup was finished or skipped. */
     onboardingCompleted?: boolean;
     [key: string]: unknown;

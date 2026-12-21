@@ -84,7 +84,7 @@ vi.mock('electron', () => ({
     app: { getPath: () => '/tmp' },
 }));
 
-import { EcaServer, EcaServerStatus, killServerProcess } from '../server';
+import { EcaServer, EcaServerStatus, buildInitializeParams, killServerProcess } from '../server';
 import { HTTP_MAX_RETRIES } from '../constants';
 import type { ChildProcess } from 'child_process';
 
@@ -830,6 +830,31 @@ describe('EcaServer', () => {
                 await s.invalidateManagedBinary(legacyBinary());
                 expect(fs.existsSync(legacyBinary())).toBe(false);
             });
+        });
+    });
+
+    describe('buildInitializeParams', () => {
+        const workspaceFolders = [{ name: 'my-app', uri: 'file:///home/you/my-app' }];
+
+        it('sends the app process ID, which the server watches to exit with the app', () => {
+            const params = buildInitializeParams({ workspaceFolders, sendProcessId: true });
+            expect(params.processId).toBe(process.pid);
+            expect(params.workspaceFolders).toEqual(workspaceFolders);
+        });
+
+        it('leaves processId out when sendProcessId is off (sandboxed servers)', () => {
+            const params = buildInitializeParams({ workspaceFolders, sendProcessId: false });
+            expect(params).not.toHaveProperty('processId');
+            expect(params.clientInfo.name).toBe('Desktop');
+            expect(params.workspaceFolders).toEqual(workspaceFolders);
+        });
+
+        it('passes initializationOptions only when set', () => {
+            expect(buildInitializeParams({ workspaceFolders, sendProcessId: true }))
+                .not.toHaveProperty('initializationOptions');
+            const initializationOptions = { providers: {} };
+            expect(buildInitializeParams({ workspaceFolders, sendProcessId: true, initializationOptions }).initializationOptions)
+                .toBe(initializationOptions);
         });
     });
 

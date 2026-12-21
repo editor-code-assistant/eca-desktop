@@ -77,6 +77,14 @@ describe('PreferencesStore', () => {
         expect(store.get()).toEqual({ schemaVersion: 1 });
     });
 
+    it('keeps sendProcessId only as a boolean (unset: the process ID is sent)', () => {
+        const store = new PreferencesStore();
+        expect(store.get().sendProcessId).toBeUndefined();
+        expect(store.set({ sendProcessId: false }).sendProcessId).toBe(false);
+        expect(new PreferencesStore().get().sendProcessId).toBe(false);
+        expect(store.set({ sendProcessId: 'no' as never }).sendProcessId).toBeUndefined();
+    });
+
     it('forces schemaVersion to 1 on set', () => {
         const store = new PreferencesStore();
         // @ts-expect-error — testing tolerance to a stray field
