@@ -86,7 +86,7 @@ A **workspace** is a project folder: ECA reads it, runs tools in it and keeps it
 
 ### Settings
 
-**Settings** (Ctrl/⌘+,) gathers the app's preferences — startup, sleeping workspaces, deleting chats, notifications, appearance, the `eca` server binary and shell environment — with the server-side pages: models & providers, MCP servers, workspaces, background jobs, logs and the global config file.
+**Settings** (Ctrl/⌘+,) gathers the app's preferences — startup, sleeping workspaces, deleting chats, notifications, appearance, the `eca` server binary, process ID and shell environment — with the server-side pages: models & providers, MCP servers, workspaces, background jobs, logs and the global config file.
 
 ECA tells you when a chat finishes in the background, needs your approval, or when a server crashes: with a toast, or an OS notification while the app is in the background (Settings › General).
 
@@ -121,6 +121,10 @@ Keys a theme can't use (unknown names, invalid values, anything that would load 
 ### Where things are stored
 
 Preferences, workspaces and the managed `eca` server live in `~/.eca-desktop` (`%USERPROFILE%\.eca-desktop` on Windows). Set the `ECA_DESKTOP_DATA_DIR` environment variable to use another folder, e.g. to try things without touching your setup. Chats themselves are stored by the `eca` server.
+
+### Sandboxing
+
+To run the `eca` server, and so every tool it runs, inside a sandbox (Docker, Podman, bubblewrap…), set **Settings › Server › Custom server binary** to a wrapper script that starts the server inside it, see the [sandboxing docs](https://eca.dev/config/sandboxing/). When the sandbox hides or remaps the host's processes (containers), also turn off **Send process ID** there: the server watches the app's process to exit with it, and would otherwise stop right after starting because it can't see it.
 
 ## Troubleshooting
 

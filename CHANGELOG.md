@@ -230,6 +230,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every streamed word. Settings › Appearance › Motion (System, Reduce,
   Full) turns animations down; the shortcuts sheet lists the new keys.
   Via eca-webview bump.
+- Settings › Server › Send process ID: turn it off to run the server in
+  a sandbox that hides or remaps the host's processes (Docker, Podman),
+  with a custom server binary wrapping it. The server, which watches
+  the app's process to exit with it, used to stop right after starting
+  there. Like `eca-send-process-id` in eca-emacs and `eca.sendProcessId`
+  in eca-vscode. Partly via eca-webview bump.
 - Right-click menu to copy text: Copy on selected text (chat answers,
   logs, …), Undo/Redo/Cut/Copy/Paste/Select All in text fields (chat
   prompt, Settings, login dialogs) and Copy Link on web links.
